@@ -20,8 +20,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
-  security-events: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -29,12 +27,18 @@ concurrency:
 
 jobs:
   docker:
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
       TRIVY_SKIP_JAVA_DB_UPDATE: "true"
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Extract version and normalize repository name
       - name: Get version
