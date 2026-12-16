@@ -305,6 +305,7 @@ CONFIG_SCHEMA: dict[str, Any] = {
                 "minimap2": {"type": "string"},
                 "pbsim3": {"type": "string"},
                 "ccs": {"type": "string"},
+                "bedtools": {"type": "string"},
             },
             "required": ["samtools"],
             "additionalProperties": False,
@@ -328,17 +329,25 @@ CONFIG_SCHEMA: dict[str, Any] = {
                 "sample_bam_hg19": {"type": "string"},
                 "sample_bam_hg38": {"type": "string"},
                 "human_reference": {"type": "string"},
+                "human_reference_hg19": {"type": "string"},
+                "human_reference_hg38": {"type": "string"},
+                "output_dir": {"type": "string"},
                 "track_read_source": {"type": "boolean"},
                 "skip_alignment": {"type": "boolean"},
                 "read_number": {"type": "number"},
                 "fragment_size": {"type": "number"},
                 "fragment_sd": {"type": "number"},
                 "min_fragment": {"type": "number"},
+                "binding_min": {"type": "number", "minimum": 0.0, "maximum": 1.0},
                 "threads": {"type": "number"},
+                "pblat_threads": {"type": "integer", "minimum": 1},
+                "pblat_min_score": {"type": "number", "minimum": 0},
+                "pblat_min_identity": {"type": "number", "minimum": 0, "maximum": 100},
                 "alignment_timeout": {"type": ["number", "null"]},
                 "coverage": {"type": "number"},
                 "downsample_seed": {"type": "number"},
                 "downsample_mode": {"type": "string"},
+                "vntr_to_flanking_ratio": {"type": "number", "exclusiveMinimum": 0},
                 "sample_target_bed": {"type": "string"},
                 "reference_assembly": {"type": "string"},
                 "vntr_region_hg19": {"type": "string"},
@@ -347,6 +356,11 @@ CONFIG_SCHEMA: dict[str, Any] = {
                 "seed": {"type": ["number", "null"]},
                 "keep_intermediate_files": {"type": "boolean"},
                 "assay_type": {"type": "string"},
+                "allele_weights": {
+                    "type": ["array", "null"],
+                    "items": {"type": "number", "minimum": 0},
+                    "minItems": 1,
+                },
                 "vntr_capture_efficiency": {
                     "type": "object",
                     "properties": {
@@ -381,6 +395,15 @@ CONFIG_SCHEMA: dict[str, Any] = {
                                 "check_duplicates": {"type": "boolean", "default": False},
                                 "report_statistics": {"type": "boolean", "default": True},
                             },
+                        },
+                        "output_fastq": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {"type": "boolean", "default": True},
+                                "singleton_file": {"type": ["string", "null"]},
+                                "preserve_read_names": {"type": "boolean", "default": True},
+                            },
+                            "additionalProperties": False,
                         },
                     },
                     "additionalProperties": False,
@@ -517,6 +540,11 @@ CONFIG_SCHEMA: dict[str, Any] = {
                     "minItems": 2,
                     "maxItems": 2,
                 },
+                "allele_weights": {
+                    "type": ["array", "null"],
+                    "items": {"type": "number", "minimum": 0},
+                    "minItems": 1,
+                },
                 "pcr_bias": {
                     "type": "object",
                     "properties": {
@@ -541,6 +569,11 @@ CONFIG_SCHEMA: dict[str, Any] = {
                 "length_sigma": {"type": "number", "exclusiveMinimum": 0},
                 "flank_fasta": {"type": ["string", "null"]},
                 "seed": {"type": ["integer", "null"]},
+                "allele_weights": {
+                    "type": ["array", "null"],
+                    "items": {"type": "number", "minimum": 0},
+                    "minItems": 1,
+                },
             },
             "additionalProperties": False,
         },
@@ -787,7 +820,10 @@ def validate_simulation_config(config: dict[str, Any]) -> None:
 _PATH_FIELDS: dict[str | None, list[str]] = {
     None: [
         "human_reference",
+        "human_reference_hg19",
+        "human_reference_hg38",
         "reseq_model",
+        "sample_bam",
         "sample_bam_hg38",
         "sample_bam_hg19",
         "sample_target_bed",
@@ -795,6 +831,7 @@ _PATH_FIELDS: dict[str | None, list[str]] = {
     "pacbio_params": ["model_file"],
     "ont_amplicon_params": ["model_file"],
     "ont_fragment_params": ["flank_fasta"],
+    "read_model": ["profile"],
 }
 
 

@@ -11,6 +11,7 @@ penalty factor 0.39 derived from 1,043 CerKiD Berlin Twist v2 exomes.
 import logging
 from pathlib import Path
 
+from muc_one_up.exceptions import MucOneUpError
 from muc_one_up.read_simulator.utils import bed, samtools
 from muc_one_up.read_simulator.wrappers.samtools_coverage import (
     calculate_target_coverage,
@@ -30,7 +31,7 @@ DEFAULT_VNTR_REGION = {
 }
 
 
-class VNTREfficiencyError(Exception):
+class VNTREfficiencyError(MucOneUpError):
     """Exception raised for VNTR efficiency modeling failures."""
 
     pass
@@ -61,6 +62,7 @@ class VNTREfficiencyModel:
         capture_bed: Path | None = None,
         flanking_size: int = 10000,
         samtools_cmd: str = "samtools",
+        bedtools_cmd: str = "bedtools",
     ):
         """
         Initialize VNTR efficiency model.
@@ -73,6 +75,7 @@ class VNTREfficiencyModel:
             capture_bed: Path to capture targets BED (optional)
             flanking_size: Flanking region size if no capture BED
             samtools_cmd: Path or command for samtools (default: "samtools")
+            bedtools_cmd: Path or command for bedtools (default: "bedtools")
 
         Raises:
             ValueError: If parameters are invalid
@@ -89,6 +92,7 @@ class VNTREfficiencyModel:
         self.capture_bed = Path(capture_bed) if capture_bed else None
         self.flanking_size = flanking_size
         self.samtools_cmd = samtools_cmd
+        self.bedtools_cmd = bedtools_cmd
 
         # Validate required tools
         if not samtools.check_samtools_available(samtools_cmd=self.samtools_cmd):
@@ -209,7 +213,9 @@ class VNTREfficiencyModel:
             logger.debug("Using capture BED for non-VNTR regions")
             non_vntr_bed = temp_dir / "non_vntr_region.bed"
 
-            bed.create_non_vntr_bed_from_capture(non_vntr_bed, self.capture_bed, vntr_bed)
+            bed.create_non_vntr_bed_from_capture(
+                non_vntr_bed, self.capture_bed, vntr_bed, bedtools_cmd=self.bedtools_cmd
+            )
         else:
             # Fallback: Use flanking regions
             if self.capture_bed:

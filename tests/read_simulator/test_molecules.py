@@ -311,3 +311,147 @@ class TestFragmentMolecules:
         mols = build_fragment_molecules(src, 8000, 6000, 0.5, MoleculeModel(), random.Random(5))
         depth = [sum(len(m.seq) for m in mols if m.hap == h) / len(src[h - 1]) for h in (1, 2)]
         assert depth[0] / depth[1] == pytest.approx(1.0, abs=0.1)
+
+    def test_fragment_allele_weights_scale_depth_for_mosaic_mixtures(self) -> None:
+        """Optional allele_weights produce target mosaic VAF depth ratios across N haplotypes."""
+        src = ["A" * 20000, "C" * 26000, "G" * 23000]
+        weights = [0.5, 0.35, 0.15]
+        mols = build_fragment_molecules(
+            src, 6000, 5000, 0.4, MoleculeModel(), random.Random(11), allele_weights=weights
+        )
+        depths = [sum(len(m.seq) for m in mols if m.hap == h) / len(src[h - 1]) for h in (1, 2, 3)]
+        total_depth = sum(depths)
+        fracs = [d / total_depth for d in depths]
+        assert fracs[0] == pytest.approx(0.50, abs=0.04)
+        assert fracs[1] == pytest.approx(0.35, abs=0.04)
+        assert fracs[2] == pytest.approx(0.15, abs=0.03)
+
+    @pytest.mark.parametrize("bad", [[0.5], [0.5, -0.1, 0.6], [0.0, 0.0, 0.0]])
+    def test_fragment_allele_weights_validation(self, bad: list[float]) -> None:
+        src = ["A" * 1000, "C" * 1000, "G" * 1000]
+        with pytest.raises(ValueError, match="allele_weights"):
+            build_fragment_molecules(
+                src, 10, 500, 0.2, MoleculeModel(), random.Random(1), allele_weights=bad
+            )
+
+
+class TestV5RealismOptions:
+    """Tests for opt-in v5 MoleculeModel realism controls (#131)."""
+
+    def test_unit_stutter_interior_margin_protects_terminal_units(self) -> None:
+        amplicon = "TTTTTGGGGG" + AMP_A + "GGGGGTTTTT"
+        bounds = list(range(10, 10 + len(AMP_A) + 1, 60))  # 30 units
+        model = MoleculeModel.from_dict(
+            {
+                "unit_stutter_rate": 0.03,
+                "unit_stutter_pmf": {"-2": 0.3, "-1": 0.7},
+                "unit_stutter_interior_margin": 1,
+            }
+        )
+        mols = build_amplicon_molecules(
+            [amplicon], [1500], model, random.Random(7), unit_bounds=[bounds]
+        )
+        slipped = [m for m in mols if m.detail.startswith("unit_stutter:")]
+        assert len(slipped) > 200
+        for m in slipped:
+            a, b = map(int, m.detail.split(":")[2].split("-"))
+            assert a >= bounds[1], "unit 0 (Repeat 1 / forward primer) must not be slipped"
+            assert b <= bounds[-2], "last unit (Repeat 9 / reverse primer) must not be slipped"
+
+    def test_unit_stutter_skip_noncanonical_protects_mutated_and_snp_units(self) -> None:
+        mut_unit = UNIT + "C"  # 61 bp dupC-like unit
+        snp_unit = "T" + UNIT[1:]  # 60 bp SNP unit (same length, non-canonical seq)
+        units = [UNIT] * 5 + [mut_unit] + [UNIT] * 4 + [snp_unit] + [UNIT] * 5  # 16 units
+        amplicon = "TTTTT" + "".join(units) + "GGGGG"
+        bounds = [5]
+        for u in units:
+            bounds.append(bounds[-1] + len(u))
+        model = MoleculeModel.from_dict(
+            {
+                "unit_stutter_rate": 0.05,
+                "unit_stutter_pmf": {"-2": 0.3, "-1": 0.7},
+                "unit_stutter_interior_margin": 1,
+                "unit_stutter_skip_noncanonical": True,
+            }
+        )
+        mols = build_amplicon_molecules(
+            [amplicon],
+            [1000],
+            model,
+            random.Random(13),
+            unit_bounds=[bounds],
+            canonical_repeats=[UNIT],
+        )
+        slipped = [m for m in mols if m.detail.startswith("unit_stutter:")]
+        assert len(slipped) > 200
+        mut_span = (bounds[5], bounds[6])
+        snp_span = (bounds[10], bounds[11])
+        for m in slipped:
+            a, b = map(int, m.detail.split(":")[2].split("-"))
+            # Neither mutated nor SNP unit may overlap [a, b)
+            assert b <= mut_span[0] or a >= mut_span[1]
+            assert b <= snp_span[0] or a >= snp_span[1]
+            assert mut_unit in m.seq
+            assert snp_unit in m.seq
+
+    def test_unit_boundary_chimera_preserves_intact_repeat_units(self) -> None:
+        amp_a = "ACGTACGTAA" + (UNIT * 20) + "TTGCATGCAT"
+        amp_b = "ACGTACGTAA" + (UNIT * 30) + "TTGCATGCAT"
+        bounds_a = list(range(10, 10 + 20 * 60 + 1, 60))
+        bounds_b = list(range(10, 10 + 30 * 60 + 1, 60))
+        model = MoleculeModel(chimera_rate=1.0, chimera_mode="unit_boundary")
+        with pytest.raises(ValueError, match="unit_bounds"):
+            build_amplicon_molecules([amp_a, amp_b], [10, 10], model, random.Random(1))
+        mols = build_amplicon_molecules(
+            [amp_a, amp_b], [50, 50], model, random.Random(2), unit_bounds=[bounds_a, bounds_b]
+        )
+        assert all(m.kind == "chimera" for m in mols)
+        for m in mols:
+            cut_a, cut_b = map(int, m.detail.removeprefix("junction:").split("|"))
+            b_self = bounds_a if m.hap == 1 else bounds_b
+            b_other = bounds_b if m.hap == 1 else bounds_a
+            assert cut_a in b_self[1:-1]
+            assert cut_b in b_other[1:-1]
+            assert (len(m.seq) - 20) % 60 == 0  # intact 60-bp repeat frames, no frameshift
+
+    def test_multi_haplotype_chimeras_weight_partners_by_counts(self) -> None:
+        amps = ["A" * 120, "C" * 180, "G" * 240]
+        model = MoleculeModel(chimera_rate=1.0)
+        mols = build_amplicon_molecules(amps, [100, 90, 10], model, random.Random(42))
+        hap1_chims = [m for m in mols if m.hap == 1 and m.kind == "chimera"]
+        assert len(hap1_chims) == 100
+        # Partner is hap 2 (C, weight 90) vs hap 3 (G, weight 10)
+        with_c = sum("C" in m.seq for m in hap1_chims)
+        with_g = sum("G" in m.seq for m in hap1_chims)
+        assert with_c + with_g == 100 and with_c > 75 and with_g >= 2
+
+    @pytest.mark.parametrize(
+        "bad,match",
+        [
+            ({"unit_stutter_interior_margin": -1}, "unit_stutter_interior_margin"),
+            ({"unit_stutter_interior_margin": True}, "unit_stutter_interior_margin"),
+            ({"unit_stutter_skip_noncanonical": "yes"}, "unit_stutter_skip_noncanonical"),
+            ({"chimera_mode": "random"}, "chimera_mode"),
+        ],
+    )
+    def test_v5_option_validation(self, bad: dict, match: str) -> None:
+        with pytest.raises(ValueError, match=match):
+            MoleculeModel.from_dict(bad)
+
+    def test_diploid_zero_count_allele_never_forms_chimeras(self) -> None:
+        """Diploid counts=[N, 0] must not form ghost chimeras from the absent allele."""
+        mols = build_amplicon_molecules(
+            ["A" * 120, "C" * 180],
+            [200, 0],
+            MoleculeModel(chimera_rate=0.5),
+            random.Random(19),
+        )
+        assert len(mols) == 200
+        assert all(m.kind == "full" and m.hap == 1 and "C" not in m.seq for m in mols)
+
+    def test_canonical_unit_flags_length_tie_is_deterministic(self) -> None:
+        from muc_one_up.read_simulator.molecules import _canonical_unit_flags
+
+        # Tie between lengths 60 and 61 must always pick the smaller length deterministically.
+        flags = _canonical_unit_flags("A" * 121, [0, 60, 121], None)
+        assert flags == (True, False)

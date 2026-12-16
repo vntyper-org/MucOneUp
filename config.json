@@ -197,7 +197,18 @@
   "mutations": {
     "dupC": {
       "allowed_repeats": [
-        "X"
+        "5",
+        "X",
+        "B",
+        "D",
+        "K",
+        "W",
+        "M",
+        "N",
+        "O",
+        "P",
+        "Q",
+        "R"
       ],
       "changes": [
         {
@@ -208,7 +219,7 @@
         }
       ],
       "type": "real",
-      "citation": "Kirby et al. 2013, PMID:23396133, 10.1038/ng.2543"
+      "citation": "Kirby et al. 2013, PMID:23396133, 10.1038/ng.2543; Saei et al. 2023 (5:59dupC), PMID:37456840; Madritsch et al. 2025 (B:59dupC), 10.1038/s41598-025-30441-3; Vrback\u00e1 et al. 2025/2026 (5/B/D/X:59dupC), 10.1101/2025.09.06.673538"
     },
     "insCCCC": {
       "allowed_repeats": [
@@ -227,7 +238,8 @@
     },
     "insG": {
       "allowed_repeats": [
-        "X"
+        "X",
+        "B"
       ],
       "changes": [
         {
@@ -238,7 +250,7 @@
         }
       ],
       "type": "real",
-      "citation": "Olinger et al. 2020, PMID:32647000, 10.1016/j.kint.2020.04.038"
+      "citation": "Olinger et al. 2020 (X:58_59insG), PMID:32647000, 10.1016/j.kint.2020.04.038; Vrback\u00e1 et al. 2025/2026 (B:/X:58_59insG), 10.1101/2025.09.06.673538"
     },
     "dupA": {
       "allowed_repeats": [
@@ -370,22 +382,6 @@
       "type": "real",
       "citation": "Vrback\u00e1 et al. 2025, 10.1101/2025.09.06.673538"
     },
-    "insG_pos58": {
-      "allowed_repeats": [
-        "B",
-        "X"
-      ],
-      "changes": [
-        {
-          "type": "insert",
-          "start": 59,
-          "end": 60,
-          "sequence": "G"
-        }
-      ],
-      "type": "real",
-      "citation": "Vrback\u00e1 et al. 2025, 10.1101/2025.09.06.673538"
-    },
     "insG_pos54": {
       "allowed_repeats": [
         "bJ"
@@ -457,7 +453,8 @@
           "sequence": "CCC"
         }
       ],
-      "type": "synthetic"
+      "type": "benign_inframe",
+      "citation": "In-frame +3 bp control (0 mod 3, non-MUC1-fs); Madritsch et al. 2025/2026 & MucOneSpan Issue #69"
     },
     "insCCCCCC_benign": {
       "allowed_repeats": [
@@ -471,7 +468,8 @@
           "sequence": "CCCCCC"
         }
       ],
-      "type": "synthetic"
+      "type": "benign_inframe",
+      "citation": "In-frame +6 bp control (0 mod 3, non-MUC1-fs); Madritsch et al. 2025/2026 & MucOneSpan Issue #69"
     },
     "delCCC_benign": {
       "allowed_repeats": [
@@ -484,7 +482,8 @@
           "end": 59
         }
       ],
-      "type": "synthetic"
+      "type": "benign_inframe",
+      "citation": "In-frame -3 bp control (0 mod 3, non-MUC1-fs); MucOneUp #159 & MucOneSpan Issue #69"
     },
     "del3bp_pos30_benign": {
       "allowed_repeats": [
@@ -497,7 +496,8 @@
           "end": 32
         }
       ],
-      "type": "synthetic"
+      "type": "benign_inframe",
+      "citation": "In-frame -3 bp internal control (0 mod 3, non-MUC1-fs); MucOneUp #159 & MucOneSpan Issue #69"
     }
   },
   "tools": {

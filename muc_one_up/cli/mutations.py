@@ -89,6 +89,136 @@ def find_random_mutation_target(
     return [_rng.choice(possible_targets)]
 
 
+def resolve_sweep_mutation_positions(
+    spec: str,
+    results: list[HaplotypeResult],
+    config: dict,
+    mutation_name: str,
+) -> list[MutationTarget]:
+    """Resolve ``--sweep-mutation-positions`` into ordered ``MutationTarget`` entries.
+
+    Supported formats (optional ``<hap>:`` prefix defaults to haplotype 1):
+      - ``auto``: spans early/mid/late VNTR tertiles and the exploratory 780 aa
+        boundary (39 repeats upstream of Repeat 9, Ouahmane et al. 2026) across
+        valid ``allowed_repeats`` positions.
+      - ``auto:<N>``: selects ``N`` evenly spaced valid positions, snapping the
+        closest interior point to the 780 aa boundary when ``N >= 3``.
+      - ``p1,p2,...``: explicit 1-based repeat indices on the target haplotype.
+    """
+    raw = spec.strip()
+    if not raw:
+        raise ValidationError("--sweep-mutation-positions cannot be empty")
+
+    if "mutations" not in config or mutation_name not in config["mutations"]:
+        raise MutationError(
+            f"Mutation '{mutation_name}' not in config['mutations']. "
+            f"Available mutations: {list(config.get('mutations', {}).keys())}"
+        )
+
+    hap_idx = 1
+    body = raw
+    if ":" in raw and not raw.lower().startswith("auto:"):
+        hap_part, body = raw.split(":", 1)
+        try:
+            hap_idx = int(hap_part.strip())
+        except ValueError as e:
+            raise ValidationError(
+                f"Invalid haplotype prefix in --sweep-mutation-positions: '{spec}'"
+            ) from e
+        body = body.strip()
+
+    if not (1 <= hap_idx <= len(results)):
+        raise ValidationError(f"Sweep haplotype index {hap_idx} out of range (1..{len(results)})")
+
+    chain = results[hap_idx - 1].chain
+    total_units = len(chain)
+    allowed_repeats = set(config["mutations"][mutation_name]["allowed_repeats"])
+    valid_pos = [idx for idx, unit in enumerate(chain, start=1) if unit.symbol in allowed_repeats]
+
+    body_lower = body.lower()
+    if body_lower == "auto" or body_lower.startswith("auto:"):
+        if not valid_pos:
+            raise MutationError(
+                f"No repeats on haplotype {hap_idx} match 'allowed_repeats' for "
+                f"'{mutation_name}': {config['mutations'][mutation_name]['allowed_repeats']}"
+            )
+        # Exploratory 780 aa boundary (39 * 20 aa downstream repeats, Ouahmane et al. 2026)
+        boundary_pos = max(1, total_units - 39)
+        closest_boundary = min(valid_pos, key=lambda p: abs(p - boundary_pos))
+
+        if body_lower == "auto":
+            n_valid = len(valid_pos)
+            quantile_indices = [
+                0,
+                round(0.25 * (n_valid - 1)),
+                round(0.50 * (n_valid - 1)),
+                round(0.75 * (n_valid - 1)),
+                n_valid - 1,
+            ]
+            chosen_set = {valid_pos[i] for i in quantile_indices}
+            if total_units > 39 and valid_pos[0] <= boundary_pos <= valid_pos[-1]:
+                chosen_set.add(closest_boundary)
+            chosen_positions = sorted(chosen_set)
+        else:
+            count_str = body.split(":", 1)[1].strip()
+            try:
+                count = int(count_str)
+            except ValueError as e:
+                raise ValidationError(
+                    f"Invalid auto count in --sweep-mutation-positions: '{spec}'"
+                ) from e
+            if count < 1:
+                raise ValidationError(
+                    f"Auto sweep count must be >= 1 in --sweep-mutation-positions (got {count})"
+                )
+            if count >= len(valid_pos):
+                chosen_positions = list(valid_pos)
+            elif count == 1:
+                chosen_positions = [valid_pos[len(valid_pos) // 2]]
+            else:
+                step = (len(valid_pos) - 1) / (count - 1)
+                chosen_positions = [valid_pos[round(i * step)] for i in range(count)]
+                if (
+                    count >= 3
+                    and total_units > 39
+                    and valid_pos[0] <= boundary_pos <= valid_pos[-1]
+                    and closest_boundary not in chosen_positions
+                ):
+                    interior = range(1, len(chosen_positions) - 1)
+                    nearest_slot = min(
+                        interior, key=lambda idx: abs(chosen_positions[idx] - closest_boundary)
+                    )
+                    chosen_positions[nearest_slot] = closest_boundary
+                chosen_positions = sorted(set(chosen_positions))
+        return [MutationTarget(hap_idx, pos) for pos in chosen_positions]
+
+    # Explicit comma-separated 1-based repeat positions
+    chosen_positions = []
+    seen: set[int] = set()
+    for token in body.split(","):
+        tok = token.strip()
+        if not tok:
+            raise ValidationError(f"Empty position in --sweep-mutation-positions: '{spec}'")
+        try:
+            pos = int(tok)
+        except ValueError as e:
+            raise ValidationError(
+                f"Invalid repeat index '{tok}' in --sweep-mutation-positions: '{spec}'"
+            ) from e
+        if not (1 <= pos <= total_units):
+            raise ValidationError(
+                f"Sweep repeat position {pos} out of range (1..{total_units}) on haplotype {hap_idx}"
+            )
+        if pos in seen:
+            raise ValidationError(
+                f"Duplicate repeat position {pos} in --sweep-mutation-positions: '{spec}'"
+            )
+        seen.add(pos)
+        chosen_positions.append(pos)
+
+    return [MutationTarget(hap_idx, pos) for pos in chosen_positions]
+
+
 def apply_mutation_pipeline(
     args,
     config,

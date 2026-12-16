@@ -171,17 +171,38 @@ class TestVNTREfficiencyModelCreateBedFiles:
         mock_bed.create_vntr_bed.return_value = temp_dir / "vntr.bed"
         mock_bed.create_non_vntr_bed_from_capture.return_value = temp_dir / "non_vntr_region.bed"
 
-        model = VNTREfficiencyModel(capture_bed=capture_bed)
+        model = VNTREfficiencyModel(
+            capture_bed=capture_bed, bedtools_cmd="mamba run -n env bedtools"
+        )
         _vntr_bed, non_vntr_bed = model._create_bed_files(temp_dir)
 
         # Verify VNTR BED created
         mock_bed.create_vntr_bed.assert_called_once()
 
-        # Verify capture subtraction used
-        mock_bed.create_non_vntr_bed_from_capture.assert_called_once()
+        # Verify capture subtraction used with custom bedtools_cmd forwarded
+        mock_bed.create_non_vntr_bed_from_capture.assert_called_once_with(
+            temp_dir / "non_vntr_region.bed",
+            capture_bed,
+            temp_dir / "vntr.bed",
+            bedtools_cmd="mamba run -n env bedtools",
+        )
         mock_bed.create_flanking_beds.assert_not_called()
 
         assert non_vntr_bed == temp_dir / "non_vntr_region.bed"
+
+    def test_bedtools_allowed_in_config_schema_and_excluded_from_fingerprint(self):
+        from jsonschema import validate
+
+        from muc_one_up.config import CONFIG_SCHEMA
+        from muc_one_up.config_fingerprint import compute_config_fingerprint
+
+        tools_schema = CONFIG_SCHEMA["properties"]["tools"]
+        validate(
+            instance={"samtools": "samtools", "bedtools": "/opt/bedtools"}, schema=tools_schema
+        )
+        fp1 = compute_config_fingerprint({"tools": {"samtools": "samtools", "bedtools": "/a/bt"}})
+        fp2 = compute_config_fingerprint({"tools": {"samtools": "samtools", "bedtools": "/b/bt"}})
+        assert fp1 == fp2
 
 
 class TestVNTREfficiencyModelStatistics:

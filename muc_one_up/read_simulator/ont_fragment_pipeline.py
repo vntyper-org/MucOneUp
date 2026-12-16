@@ -17,14 +17,15 @@ from __future__ import annotations
 import logging
 import math
 import random
+from collections.abc import Iterable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from Bio import SeqIO
 
 from .constants import MINIMAP2_PRESET_ONT
-from .molecule_pipeline import PbsimRun, sequencer_for, simulate_molecule_reads
-from .molecules import MoleculeModel, build_fragment_molecules
+from .molecule_pipeline import EmpiricalSequencer, PbsimRun, sequencer_for, simulate_molecule_reads
+from .molecules import Molecule, MoleculeModel, build_fragment_molecules, iter_fragment_molecules
 from .pipeline_utils import (
     create_pipeline_metadata,
     intermediate_work_dir,
@@ -117,22 +118,38 @@ def simulate_ont_fragment_pipeline(
         difference_ratio=ont.get("difference_ratio"),
         threads=ont.get("threads") or 8,
     )
+    sequencer = sequencer_for(config, run)
+    is_empirical = isinstance(sequencer, EmpiricalSequencer)
     start = datetime.now()
     logging.info(
         "ONT fragment simulation: %d reads, median %.0f bp", n_reads, fragments.length_median
     )
-    molecules = build_fragment_molecules(
-        sources,
-        n_reads,
-        fragments.length_median,
-        fragments.length_sigma,
-        molecules_model,
-        random.Random(seed),
+    allele_weights = params.get("allele_weights")
+    if allele_weights is None:
+        allele_weights = rs.get("allele_weights")
+    molecules: Iterable[Molecule] = (
+        iter_fragment_molecules(
+            sources,
+            n_reads,
+            fragments.length_median,
+            fragments.length_sigma,
+            molecules_model,
+            random.Random(seed),
+            allele_weights=allele_weights,
+        )
+        if is_empirical
+        else build_fragment_molecules(
+            sources,
+            n_reads,
+            fragments.length_median,
+            fragments.length_sigma,
+            molecules_model,
+            random.Random(seed),
+            allele_weights=allele_weights,
+        )
     )
     with intermediate_work_dir(config, output_dir, "ont_fragment_sim_") as tmp:
-        simulate_molecule_reads(
-            molecules, sequencer_for(config, run), tmp, fastq, truth, output_base, seed
-        )
+        simulate_molecule_reads(molecules, sequencer, tmp, fastq, truth, output_base, seed)
     final_output = str(fastq)
     if human_reference:
         final_output = align_reads_with_minimap2(
@@ -144,6 +161,11 @@ def simulate_ont_fragment_pipeline(
             preset=MINIMAP2_PRESET_ONT,
             threads=run.threads,
         )
+    tools_used = (
+        (["minimap2", "samtools"] if human_reference else [])
+        if is_empirical
+        else (["pbsim3", "samtools"] + (["minimap2"] if human_reference else []))
+    )
     create_pipeline_metadata(
         output_dir=output_dir,
         output_base=f"{output_base}_ont_fragments",
@@ -151,7 +173,7 @@ def simulate_ont_fragment_pipeline(
         start_time=start,
         end_time=datetime.now(),
         platform="ONT",
-        tools_used=["pbsim3", "samtools"] + (["minimap2"] if human_reference else []),
+        tools_used=tools_used,
         extra_rows=[("Read_truth", truth.name)],
         seed=seed,
     )

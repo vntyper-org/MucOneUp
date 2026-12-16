@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-import csv
 import gzip
-from pathlib import Path
 
 import pytest
 
 from muc_one_up.exceptions import ReadSimulationError
-from muc_one_up.read_simulator.parsers.illumina_parser import (
-    parse_illumina_reads,
-    write_fragment_origins,
-)
+from muc_one_up.read_simulator.parsers.illumina_parser import parse_illumina_reads
 from muc_one_up.read_simulator.parsers.ont_parser import parse_nanosim_reads
 from muc_one_up.read_simulator.parsers.pacbio_parser import (
     parse_pacbio_reads,
@@ -280,34 +275,6 @@ class TestPacBioParser:
 
 class TestIlluminaParser:
     """Tests for Illumina fragment sidecar and read parser."""
-
-    def test_write_fragment_origins(self, tmp_path):
-        origins_path = str(tmp_path / "fragment_origins.tsv")
-        fragments = [
-            {
-                "fragment_index": 1,
-                "chrom": "haplotype_1",
-                "fstart": 100,
-                "fend": 250,
-                "strand": "+",
-            },
-            {
-                "fragment_index": 2,
-                "chrom": "haplotype_2",
-                "fstart": 300,
-                "fend": 450,
-                "strand": "-",
-            },
-        ]
-        write_fragment_origins(fragments, origins_path)
-        assert Path(origins_path).exists()
-        with open(origins_path) as f:
-            reader = csv.DictReader(f, delimiter="\t")
-            rows = list(reader)
-        assert len(rows) == 2
-        assert rows[0]["fragment_index"] == "1"
-        assert rows[0]["chrom"] == "haplotype_1"
-        assert rows[0]["fstart"] == "100"
 
     def test_parse_illumina_reads_from_sidecar(self, tmp_path):
         origins_path = str(tmp_path / "fragment_origins.tsv")

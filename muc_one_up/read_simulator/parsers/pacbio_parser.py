@@ -9,6 +9,7 @@ from pathlib import Path
 
 from muc_one_up.exceptions import FileOperationError
 from muc_one_up.read_simulator.source_tracking import ReadOrigin
+from muc_one_up.read_simulator.utils.fastq_utils import iter_fastq, open_text_auto
 
 logger = logging.getLogger(__name__)
 
@@ -36,40 +37,33 @@ def reconcile_ccs_reads(
         zmw_map.setdefault(origin.read_id.rsplit("/", 1)[0], origin)
 
     surviving_origins: list[ReadOrigin] = []
-    opener = gzip.open if str(fastq_file).endswith(".gz") else open
 
     try:
-        with opener(fastq_file, "rt") as f:
-            for i, line in enumerate(f):
-                if i % 4 != 0:
-                    continue
-                line = line.strip()
-                if not line.startswith("@"):
-                    continue
-                read_name = line[1:].split()[0]
+        for read_name, _seq, _qual in iter_fastq(fastq_file):
+            if not read_name:
+                continue
+            matched: ReadOrigin | None = None
+            if read_name in exact_map:
+                matched = exact_map[read_name]
+            elif "/" in read_name and read_name.rsplit("/", 1)[0] in zmw_map:
+                matched = zmw_map[read_name.rsplit("/", 1)[0]]
+            elif read_name in zmw_map:
+                matched = zmw_map[read_name]
 
-                matched: ReadOrigin | None = None
-                if read_name in exact_map:
-                    matched = exact_map[read_name]
-                elif "/" in read_name and read_name.rsplit("/", 1)[0] in zmw_map:
-                    matched = zmw_map[read_name.rsplit("/", 1)[0]]
-                elif read_name in zmw_map:
-                    matched = zmw_map[read_name]
-
-                if matched is None:
-                    raise FileOperationError(
-                        f"CCS read {read_name} could not be reconciled with MAF origins"
-                    )
-
-                surviving_origins.append(
-                    ReadOrigin(
-                        read_id=read_name,
-                        haplotype=matched.haplotype,
-                        ref_start=matched.ref_start,
-                        ref_end=matched.ref_end,
-                        strand=matched.strand,
-                    )
+            if matched is None:
+                raise FileOperationError(
+                    f"CCS read {read_name} could not be reconciled with MAF origins"
                 )
+
+            surviving_origins.append(
+                ReadOrigin(
+                    read_id=read_name,
+                    haplotype=matched.haplotype,
+                    ref_start=matched.ref_start,
+                    ref_end=matched.ref_end,
+                    strand=matched.strand,
+                )
+            )
     except (OSError, gzip.BadGzipFile) as exc:
         raise FileOperationError(
             f"Could not read FASTQ file {fastq_path} for CCS reconciliation: {exc}"
@@ -123,9 +117,8 @@ def _parse_single_maf(maf_path: str, haplotype_index: int) -> list[ReadOrigin]:
     """Parse a single MAF file (plain or gzip-compressed), streaming line-by-line."""
     origins: list[ReadOrigin] = []
 
-    opener = gzip.open if maf_path.endswith(".gz") else open
     try:
-        with opener(maf_path, "rt") as f:
+        with open_text_auto(maf_path, "rt") as f:
             s_lines: list[str] = []
             in_block = False
 

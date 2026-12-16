@@ -37,6 +37,7 @@ class SimulationOptions:
     # Mutation config
     mutation_name: str | None = None
     mutation_targets: list[str] | None = None
+    sweep_mutation_positions: str | None = None
 
     # SNP config
     snp_input_file: str | None = None
@@ -71,6 +72,7 @@ class SimulationOptions:
             simulate_series=kwargs["simulate_series"],
             mutation_name=kwargs["mutation_name"],
             mutation_targets=targets,
+            sweep_mutation_positions=kwargs.get("sweep_mutation_positions"),
             snp_input_file=kwargs["snp_input_file"],
             random_snps=kwargs["random_snps"],
             random_snp_density=kwargs["random_snp_density"],

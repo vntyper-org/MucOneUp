@@ -259,7 +259,10 @@ def test_protected_runs_shorter_than_stutter_min_len_rejected(tmp_path: Path) ->
         load_read_profile(str(_write(tmp_path, data)))
 
 
-ONT_PROFILES = [f"ont_r10_{kind}_{v}" for kind in ("sup_amplicon", "genomic") for v in ("v1", "v2")]
+ONT_PROFILES = [
+    *(f"ont_r10_sup_amplicon_v{v}" for v in (1, 2, 3, 4, 5)),
+    *(f"ont_r10_genomic_v{v}" for v in (1, 2, 3)),
+]
 
 
 @pytest.mark.parametrize("name", ONT_PROFILES)
@@ -309,6 +312,41 @@ def test_v4_amplicon_profile_refits_only_strand_rates_and_unit_stutter() -> None
     assert v4.provenance["unit_stutter_fit"]["refit"]["template_vntr_units"] == 73
 
 
+def test_v5_amplicon_profile_enables_issue_131_realism_fixes() -> None:
+    """v5 refits smear/chimera/concatemer rates and enables unit-boundary & anchor protection."""
+    v4, v5 = (load_read_profile(f"ont_r10_sup_amplicon_{v}") for v in ("v4", "v5"))
+    assert v5.name == "ont_r10_sup_amplicon_v5"
+    assert v5.errors == v4.errors
+    assert v5.fragments == v4.fragments and v5.config_overrides == v4.config_overrides
+    assert v5.molecules.chimera_mode == "unit_boundary"
+    assert v5.molecules.unit_stutter_interior_margin == 1
+    assert v5.molecules.unit_stutter_skip_noncanonical is True
+    assert v5.molecules.smear_rate < v4.molecules.smear_rate
+    assert v5.molecules.concatemer_rate < v4.molecules.concatemer_rate
+    assert v5.molecules.stutter == v4.molecules.stutter
+    assert v5.molecules.unit_stutter_rate == v4.molecules.unit_stutter_rate
+    assert v5.molecules.unit_stutter_pmf == v4.molecules.unit_stutter_pmf
+    # Legacy v4 retains default fields so seeded outputs stay byte-identical.
+    assert v4.molecules.chimera_mode == "fraction"
+    assert v4.molecules.unit_stutter_interior_margin == 0
+    assert v4.molecules.unit_stutter_skip_noncanonical is False
+
+
+def test_v3_genomic_profile_refits_only_strand_rates_on_real_c7_template() -> None:
+    """genomic_v3 refits strand_rates on a real-like ~0.626 C7/60bp template (#131)."""
+    v2, v3 = (load_read_profile(f"ont_r10_genomic_{v}") for v in ("v2", "v3"))
+    assert v3.name == "ont_r10_genomic_v3"
+    assert v2.errors is not None and v3.errors is not None
+    assert v3.errors.strand_rates != v2.errors.strand_rates
+    assert replace(v3.errors, strand_rates=None) == replace(v2.errors, strand_rates=None)
+    assert v3.molecules == v2.molecules and v3.fragments == v2.fragments
+    assert v3.config_overrides == v2.config_overrides
+    # Higher real-like C7 density lowers the residual '+' non-HP deletion rate vs v2.
+    assert v3.errors.for_strand("+").deletion_rate < v2.errors.for_strand("+").deletion_rate
+    c7_density = v3.provenance["calibration_report"]["strand_fit"]["runs_per_60bp"]["C7"][0]
+    assert c7_density >= 0.60
+
+
 @pytest.mark.parametrize(
     ("name", "sha256"),
     [
@@ -323,6 +361,10 @@ def test_v4_amplicon_profile_refits_only_strand_rates_and_unit_stutter() -> None
         (
             "ont_r10_sup_amplicon_v3",
             "15b5949cd9c544a799c29a21a1475192ee7308d98fed972742d9220371710a3e",
+        ),
+        (
+            "ont_r10_sup_amplicon_v4",
+            "fe0a809c166a80d90605fd6b69861f6db3f35aa38967c4b1862a318da2f3396b",
         ),
         ("ont_r10_genomic_v1", "5d2965cced8103997f8836808ffc2408108790be4d7742ad68dba6c9c74aff77"),
         ("ont_r10_genomic_v2", "ed5aa7249b8a713784391df7d20c54c37fea1f92ab3cbcce501c512fe2da009a"),
@@ -355,3 +397,48 @@ def test_genomic_profile_interpolates_c5_c6_between_fitted_c4_and_c7() -> None:
     for strand in "+-":
         p0 = [dict(table.resolve("C", n, strand)).get(0, 0.0) for n in (4, 5, 6, 7)]
         assert p0[0] > p0[1] > p0[2] > p0[3], strand
+
+
+def test_v5_and_genomic_v3_end_to_end_with_mosaic_weights(tmp_path: Path) -> None:
+    """Smoke-test ont_r10_sup_amplicon_v5 and ont_r10_genomic_v3 end-to-end with 3-hap mosaic."""
+    import gzip
+
+    from muc_one_up.read_simulator.ont_amplicon_pipeline import simulate_ont_amplicon_pipeline
+    from muc_one_up.read_simulator.ont_fragment_pipeline import simulate_ont_fragment_pipeline
+    from muc_one_up.read_simulator.output_config import OutputConfig
+    from muc_one_up.read_simulator.read_profiles import resolve_read_model
+    from muc_one_up.simulate import simulate_diploid
+
+    repo_cfg = json.loads((Path(__file__).resolve().parents[2] / "config.json").read_text())
+    haps = simulate_diploid(repo_cfg, num_haplotypes=3, fixed_lengths=[30, 40, 35], seed=7)
+    fa = tmp_path / "mosaic3.fa"
+    fa.write_text("".join(f">hap{i}\n{h.sequence}\n" for i, h in enumerate(haps, 1)))
+
+    # Amplicon v5 with 3-haplotype mosaic allele_weights
+    amp_cfg = resolve_read_model(repo_cfg, "ont-amplicon", "ont_r10_sup_amplicon_v5")
+    amp_cfg["ont_amplicon_params"]["coverage"] = 120
+    amp_cfg["ont_amplicon_params"]["seed"] = 19
+    amp_cfg["amplicon_params"]["allele_weights"] = [0.5, 0.35, 0.15]
+    amp_fq = simulate_ont_amplicon_pipeline(
+        amp_cfg, str(fa), output_config=OutputConfig(out_dir=tmp_path / "amp", out_base="m3")
+    )
+    assert Path(amp_fq).exists()
+    with gzip.open(tmp_path / "amp" / "m3_read_truth.tsv.gz", "rt") as fh:
+        rows = [line.rstrip("\n").split("\t") for line in fh][1:]
+    ontarget = [r for r in rows if r[3] != "offtarget"]
+    assert len(ontarget) == 120
+    assert {r[1] for r in ontarget} == {"1", "2", "3"}
+
+    # Genomic v3 with 3-haplotype mosaic allele_weights
+    frag_cfg = resolve_read_model(repo_cfg, "ont-fragments", "ont_r10_genomic_v3")
+    frag_cfg["ont_fragment_params"]["n_reads"] = 120
+    frag_cfg["ont_fragment_params"]["seed"] = 23
+    frag_cfg["ont_fragment_params"]["allele_weights"] = [0.5, 0.35, 0.15]
+    frag_fq = simulate_ont_fragment_pipeline(
+        frag_cfg, str(fa), output_config=OutputConfig(out_dir=tmp_path / "frag", out_base="g3")
+    )
+    assert Path(frag_fq).exists()
+    with gzip.open(tmp_path / "frag" / "g3_read_truth.tsv.gz", "rt") as fh:
+        frows = [line.rstrip("\n").split("\t") for line in fh][1:]
+    assert len(frows) == 120
+    assert {r[1] for r in frows} == {"1", "2", "3"}

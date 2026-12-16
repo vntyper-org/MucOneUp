@@ -14,10 +14,11 @@ Reads are then relabelled so every read carries molecule truth.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import logging
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -26,7 +27,14 @@ from ..exceptions import ReadSimulationError
 from .empirical_errors import EmpiricalErrorModel, apply_errors
 from .molecules import Molecule
 from .read_profiles import active_read_profile
-from .read_truth import parse_maf_files, relabel_reads, template_id
+from .read_truth import (
+    TRUTH_COLUMNS,
+    format_read_id,
+    format_truth_line,
+    parse_maf_files,
+    relabel_reads,
+    template_id,
+)
 from .wrappers.ccs_wrapper import run_ccs_consensus
 from .wrappers.pbsim3_wrapper import run_pbsim3_template_simulation
 from .wrappers.samtools_convert import convert_bam_to_fastq
@@ -126,7 +134,7 @@ def _to_fastqs(outputs: list[str], run: PbsimRun, work_dir: Path, seed: int | No
 
 
 def simulate_molecule_reads(
-    molecules: Sequence[Molecule],
+    molecules: Iterable[Molecule],
     sequencer: Sequencer,
     work_dir: Path,
     out_fastq: Path,
@@ -136,14 +144,24 @@ def simulate_molecule_reads(
 ) -> int:
     """Sequence ``molecules``; write relabelled FASTQ and truth. Returns read count."""
     work_dir.mkdir(parents=True, exist_ok=True)
-    fastqs, mapping = sequencer.sequence(molecules, work_dir, seed)
-    count = relabel_reads(fastqs, mapping, {m.id: m for m in molecules}, base, out_fastq, truth_tsv)
+    if isinstance(sequencer, EmpiricalSequencer):
+        count = sequencer.sequence_to_outputs(molecules, out_fastq, truth_tsv, base, seed)
+        if count == 0:
+            raise ReadSimulationError(
+                "Simulation produced 0 reads from 0 molecules; check coverage, "
+                "template lengths and ccs filters (min_passes, min_rq)"
+            )
+        logging.info("Simulated %d truth-tracked reads from %d molecules", count, count)
+        return count
+    mol_list = molecules if isinstance(molecules, Sequence) else list(molecules)
+    fastqs, mapping = sequencer.sequence(mol_list, work_dir, seed)
+    count = relabel_reads(fastqs, mapping, {m.id: m for m in mol_list}, base, out_fastq, truth_tsv)
     if count == 0:
         raise ReadSimulationError(
-            f"Simulation produced 0 reads from {len(molecules)} molecules; check coverage, "
+            f"Simulation produced 0 reads from {len(mol_list)} molecules; check coverage, "
             "template lengths and ccs filters (min_passes, min_rq)"
         )
-    logging.info("Simulated %d truth-tracked reads from %d molecules", count, len(molecules))
+    logging.info("Simulated %d truth-tracked reads from %d molecules", count, len(mol_list))
     return count
 
 
@@ -178,6 +196,30 @@ class EmpiricalSequencer:
                 handle.write(f"@{template_id(molecule.id)}\n{read}\n+\n{qual}\n")
         names = {template_id(m.id): template_id(m.id) for m in molecules}
         return [fastq], names
+
+    def sequence_to_outputs(
+        self,
+        molecules: Iterable[Molecule],
+        out_fastq: Path,
+        truth_tsv: Path,
+        base: str,
+        seed: int | None,
+    ) -> int:
+        """Stream molecules directly to final relabelled FASTQ and gzipped truth TSV."""
+        rng = random.Random(stage_seed(seed, "errors"))
+        models = {strand: self.model.for_strand(strand) for strand in ("+", "-")}
+        out_fastq.parent.mkdir(parents=True, exist_ok=True)
+        truth_tsv.parent.mkdir(parents=True, exist_ok=True)
+        count = 0
+        with open(out_fastq, "w") as fq_out, gzip.open(truth_tsv, "wt") as truth_out:
+            truth_out.write("\t".join(TRUTH_COLUMNS) + "\n")
+            for molecule in molecules:
+                read, qual = apply_errors(molecule.seq, models[molecule.strand], rng)
+                read_id = format_read_id(base, molecule)
+                fq_out.write(f"@{read_id}\n{read}\n+\n{qual}\n")
+                truth_out.write(format_truth_line(read_id, molecule))
+                count += 1
+        return count
 
 
 def sequencer_for(config: Mapping[str, Any], pbsim: PbsimRun) -> Sequencer:

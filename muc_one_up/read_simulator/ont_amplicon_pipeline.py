@@ -30,7 +30,7 @@ from .amplicon_common import (
     truth_tracked_model,
 )
 from .constants import MINIMAP2_PRESET_ONT
-from .molecule_pipeline import PbsimRun, sequencer_for
+from .molecule_pipeline import EmpiricalSequencer, PbsimRun, sequencer_for
 from .pipeline_utils import (
     cleanup_unless_kept,
     create_pipeline_metadata,
@@ -90,15 +90,29 @@ def simulate_ont_amplicon_pipeline(
     accuracy_mean = ont_params.get("accuracy_mean") or 0.95
     difference_ratio = ont_params.get("difference_ratio")
 
-    # Validate model file looks like an ONT model
-    model_name = Path(model_file).name.upper()
-    if "ONT" not in model_name and "NANOPORE" not in model_name:
-        logging.warning(
-            "ONT amplicon mode is using model file '%s' which does not appear "
-            "to be an ONT model. The default is QSHMM-ONT-HQ.model. "
-            "Check ont_amplicon_params.model_file in config or use --model-file.",
-            model_file,
-        )
+    model = truth_tracked_model(config, source_tracker is not None)
+    run = PbsimRun(
+        pbsim3_cmd=pbsim3_cmd,
+        samtools_cmd=samtools_cmd,
+        model_type=model_type,
+        model_file=model_file,
+        accuracy_mean=accuracy_mean,
+        difference_ratio=difference_ratio,
+        threads=threads,
+    )
+    sequencer = sequencer_for(config, run) if model is not None else None
+    is_empirical = isinstance(sequencer, EmpiricalSequencer)
+
+    # Validate model file looks like an ONT model (only relevant when pbsim3 runs)
+    if not is_empirical:
+        model_name = Path(model_file).name.upper()
+        if "ONT" not in model_name and "NANOPORE" not in model_name:
+            logging.warning(
+                "ONT amplicon mode is using model file '%s' which does not appear "
+                "to be an ONT model. The default is QSHMM-ONT-HQ.model. "
+                "Check ont_amplicon_params.model_file in config or use --model-file.",
+                model_file,
+            )
 
     forward_primer = amplicon_params["forward_primer"]
     reverse_primer = amplicon_params["reverse_primer"]
@@ -111,6 +125,9 @@ def simulate_ont_amplicon_pipeline(
     total_coverage: int = int(_ont_cov if _ont_cov is not None else 30)
 
     pcr_bias_config = amplicon_params.get("pcr_bias", {})
+    allele_weights = amplicon_params.get("allele_weights")
+    if allele_weights is None:
+        allele_weights = rs_raw.get("allele_weights")
 
     output_dir, output_base = resolve_pipeline_outputs(input_fa, rs_raw, output_config)
 
@@ -133,27 +150,20 @@ def simulate_ont_amplicon_pipeline(
                 expected_product_range=expected_range_tuple,
                 pcr_bias_config=pcr_bias_config,
                 seed=seed,
+                generate_templates=model is None,
+                allele_weights=allele_weights,
             )
             intermediate_files.extend(prep.intermediate_files)
 
             merged_fastq = str(output_dir / f"{output_base}_amplicon_ont.fastq")
-            model = truth_tracked_model(config, source_tracker is not None)
             truth_name = f"{output_base}_read_truth.tsv.gz"
             if model is not None:
+                assert sequencer is not None
                 logging.info("STAGES 4-6: Truth-tracked molecule simulation (ONT)")
-                run = PbsimRun(
-                    pbsim3_cmd=pbsim3_cmd,
-                    samtools_cmd=samtools_cmd,
-                    model_type=model_type,
-                    model_file=model_file,
-                    accuracy_mean=accuracy_mean,
-                    difference_ratio=difference_ratio,
-                    threads=threads,
-                )
                 simulate_truth_tracked_amplicons(
                     prep,
                     model,
-                    sequencer_for(config, run),
+                    sequencer,
                     temp_path / "molecules",
                     Path(merged_fastq),
                     output_dir / truth_name,
@@ -209,6 +219,13 @@ def simulate_ont_amplicon_pipeline(
             logging.info("Final output: %s", final_output)
             logging.info("=" * 80)
 
+            tools_used = (
+                (["minimap2", "samtools"] if human_reference is not None else [])
+                if is_empirical
+                else (
+                    ["pbsim3", "samtools"] + (["minimap2"] if human_reference is not None else [])
+                )
+            )
             create_pipeline_metadata(
                 output_dir=output_dir,
                 output_base=f"{output_base}_amplicon_ont",
@@ -216,8 +233,7 @@ def simulate_ont_amplicon_pipeline(
                 start_time=start_time,
                 end_time=end_time,
                 platform="ONT",
-                tools_used=["pbsim3", "samtools"]
-                + (["minimap2"] if human_reference is not None else []),
+                tools_used=tools_used,
                 extra_rows=[("Read_truth", truth_name)] if model is not None else None,
                 seed=seed,
             )

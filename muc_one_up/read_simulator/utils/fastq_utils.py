@@ -8,10 +8,40 @@ including merging files from split-simulation workflows.
 
 import gzip
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import IO, cast
 
 from ...exceptions import ValidationError
+
+
+def open_text_auto(path: str | Path, mode: str = "rt") -> IO[str]:
+    """Open a plain or ``.gz`` text file using ``gzip.open`` when suffixed ``.gz``."""
+    path_obj = Path(path)
+    if str(path_obj).endswith(".gz"):
+        gz_mode = mode if "t" in mode or "b" in mode else f"{mode}t"
+        return cast(IO[str], gzip.open(path_obj, gz_mode))
+    plain_mode = mode.replace("t", "") if "t" in mode else mode
+    return cast(IO[str], open(path_obj, plain_mode))
+
+
+def iter_fastq(path: str | Path) -> Iterator[tuple[str, str, str]]:
+    """Stream ``(read_id, sequence, quality)`` records from a plain or ``.gz`` FASTQ.
+
+    Extracts ``read_id`` by removing a single leading ``@`` and taking the first
+    whitespace-delimited token (dropping optional header description fields).
+    """
+    with open_text_auto(path, "rt") as handle:
+        while header := handle.readline():
+            seq = handle.readline()
+            _ = handle.readline()
+            qual = handle.readline()
+            header_stripped = header.strip()
+            if not header_stripped.startswith("@"):
+                continue
+            body = header_stripped[1:].strip()
+            read_id = body.split()[0] if body else ""
+            yield read_id, seq.rstrip("\r\n"), qual.rstrip("\r\n")
 
 
 def validate_fastq(fastq_path: str | Path, check_quality: bool = True) -> bool:
@@ -53,63 +83,44 @@ def validate_fastq(fastq_path: str | Path, check_quality: bool = True) -> bool:
             fastq_path.name,
         )
 
-    # Open file (handle gzip if needed)
     try:
-        if str(fastq_path).endswith(".gz"):
-            file_handle = gzip.open(fastq_path, "rt")
-        else:
-            file_handle = open(fastq_path)
-    except Exception as e:
-        raise ValidationError(f"Cannot open FASTQ file {fastq_path}: {e}") from e
+        with open_text_auto(fastq_path, "rt") as file_handle:
+            lines: list[str] = []
+            for i in range(4):  # FASTQ records are 4 lines
+                line = file_handle.readline()
+                line_num = i + 1
+                if not line:
+                    raise ValidationError(
+                        f"FASTQ file {fastq_path} is too short (fewer than 4 lines)"
+                    )
 
-    try:
-        # Read first record to validate format
-        line_num = 0
-        for i in range(4):  # FASTQ records are 4 lines
-            line = file_handle.readline()
-            line_num += 1
-            if not line:
-                raise ValidationError(f"FASTQ file {fastq_path} is too short (fewer than 4 lines)")
+                if i == 0 and not line.startswith("@"):
+                    raise ValidationError(
+                        f"FASTQ file {fastq_path} line {line_num}: "
+                        f"Expected header starting with '@', got: {line[:20]}"
+                    )
 
-            if i == 0 and not line.startswith("@"):
-                raise ValidationError(
-                    f"FASTQ file {fastq_path} line {line_num}: "
-                    f"Expected header starting with '@', got: {line[:20]}"
-                )
+                if i == 2 and not line.startswith("+"):
+                    raise ValidationError(
+                        f"FASTQ file {fastq_path} line {line_num}: "
+                        f"Expected separator '+', got: {line[:20]}"
+                    )
+                lines.append(line)
 
-            if i == 2 and not line.startswith("+"):
-                raise ValidationError(
-                    f"FASTQ file {fastq_path} line {line_num}: "
-                    f"Expected separator '+', got: {line[:20]}"
-                )
-
-        if check_quality:
-            # The first 4 lines we just read are: header, seq, +, qual
-            # Reopen to check properly
-            file_handle.close()
-            if str(fastq_path).endswith(".gz"):
-                file_handle = gzip.open(fastq_path, "rt")
-            else:
-                file_handle = open(fastq_path)
-
-            file_handle.readline().strip()
-            seq = file_handle.readline().strip()
-            file_handle.readline().strip()
-            qual = file_handle.readline().strip()
-
-            if len(seq) != len(qual):
-                raise ValidationError(
-                    f"FASTQ file {fastq_path}: "
-                    f"Sequence length ({len(seq)}) != quality length ({len(qual)}) "
-                    f"in first record"
-                )
+            if check_quality:
+                seq = lines[1].strip()
+                qual = lines[3].strip()
+                if len(seq) != len(qual):
+                    raise ValidationError(
+                        f"FASTQ file {fastq_path}: "
+                        f"Sequence length ({len(seq)}) != quality length ({len(qual)}) "
+                        f"in first record"
+                    )
 
     except ValidationError:
         raise
     except Exception as e:
         raise ValidationError(f"Error validating FASTQ file {fastq_path}: {e}") from e
-    finally:
-        file_handle.close()
 
     logging.debug("FASTQ validation passed: %s", fastq_path.name)
     return True
@@ -139,37 +150,28 @@ def count_fastq_reads(fastq_path: str | Path) -> int:
         raise ValidationError(f"FASTQ file not found: {fastq_path}")
 
     try:
-        if str(fastq_path).endswith(".gz"):
-            file_handle = gzip.open(fastq_path, "rt")
-        else:
-            file_handle = open(fastq_path)
-    except Exception as e:
-        raise ValidationError(f"Cannot open FASTQ file {fastq_path}: {e}") from e
+        with open_text_auto(fastq_path, "rt") as file_handle:
+            # Count lines and divide by 4 (FASTQ has 4 lines per read)
+            line_count = sum(1 for _ in file_handle)
+            read_count = line_count // 4
 
-    try:
-        # Count lines and divide by 4 (FASTQ has 4 lines per read)
-        line_count = sum(1 for _ in file_handle)
-        read_count = line_count // 4
+            if line_count % 4 != 0:
+                raise ValidationError(
+                    f"FASTQ file {fastq_path} has {line_count} lines, which is not a multiple of 4"
+                )
 
-        if line_count % 4 != 0:
-            raise ValidationError(
-                f"FASTQ file {fastq_path} has {line_count} lines, which is not a multiple of 4"
+            logging.debug(
+                "Counted %d reads in %s (%d lines)",
+                read_count,
+                fastq_path.name,
+                line_count,
             )
-
-        logging.debug(
-            "Counted %d reads in %s (%d lines)",
-            read_count,
-            fastq_path.name,
-            line_count,
-        )
-        return read_count
+            return read_count
 
     except ValidationError:
         raise
     except Exception as e:
         raise ValidationError(f"Error counting reads in {fastq_path}: {e}") from e
-    finally:
-        file_handle.close()
 
 
 def merge_fastq_files(
@@ -225,45 +227,27 @@ def merge_fastq_files(
     # Create output directory if needed
     output_file.parent.mkdir(parents=True, exist_ok=True)
 
-    # Determine if output should be compressed
-    compress_output = str(output_file).endswith(".gz")
-
     try:
-        # Open output file
-        out_handle = gzip.open(output_file, "wt") if compress_output else open(output_file, "w")
-
         total_reads = 0
+        with open_text_auto(output_file, "wt") as out_handle:
+            for input_file in input_files:
+                read_count = 0
+                with open_text_auto(input_file, "rt") as in_handle:
+                    # FASTQ has exactly 4 lines per read, so use modulo arithmetic
+                    # to count correctly (quality scores can contain '@' character)
+                    for i, line in enumerate(in_handle):
+                        out_handle.write(line)
+                        if i % 4 == 0:
+                            read_count += 1
 
-        # Merge files
-        for input_file in input_files:
-            # Open input file
-            if str(input_file).endswith(".gz"):
-                in_handle = gzip.open(input_file, "rt")
-            else:
-                in_handle = open(input_file)
-
-            # Copy lines and count reads
-            # FASTQ has exactly 4 lines per read, so use modulo arithmetic
-            # to count correctly (quality scores can contain '@' character)
-            read_count = 0
-            for i, line in enumerate(in_handle):
-                out_handle.write(line)
-                # Increment counter on first line of each 4-line FASTQ record
-                if i % 4 == 0:
-                    read_count += 1
-
-            in_handle.close()
-
-            total_reads += read_count
-            if read_counts is not None:
-                read_counts.append(read_count)
-            logging.info(
-                "Merged %d reads from %s",
-                read_count,
-                Path(input_file).name,
-            )
-
-        out_handle.close()
+                total_reads += read_count
+                if read_counts is not None:
+                    read_counts.append(read_count)
+                logging.info(
+                    "Merged %d reads from %s",
+                    read_count,
+                    Path(input_file).name,
+                )
 
         logging.info(
             "Successfully merged %d FASTQ files (%d total reads) -> %s",

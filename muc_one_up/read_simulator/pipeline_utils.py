@@ -25,6 +25,7 @@ from ..bioinformatics.reference_validation import (
 )
 from ..exceptions import ConfigurationError, FileOperationError, ValidationError
 from .assembly_context import AssemblyContext
+from .constants import MINIMAP2_PRESET_ONT
 from .output_config import OutputConfig
 from .utils.metadata_writer import write_metadata_file
 
@@ -77,6 +78,7 @@ def resolve_human_reference(
     config: dict[str, Any],
     assembly_ctx: AssemblyContext,
     aligner: str = "bwa",
+    preset: str = MINIMAP2_PRESET_ONT,
 ) -> str:
     """Resolve the human reference FASTA used for alignment by every pipeline.
 
@@ -109,7 +111,9 @@ def resolve_human_reference(
         ) from exc
 
     logger.info("Using reference_genomes reference: %s (%s)", ref_path, assembly_ctx.assembly_name)
-    validate_reference_for_assembly(config, assembly_ctx.assembly_name, aligner=aligner)  # logs
+    validate_reference_for_assembly(
+        config, assembly_ctx.assembly_name, aligner=aligner, preset=preset
+    )  # logs
     return str(ref_path)
 
 

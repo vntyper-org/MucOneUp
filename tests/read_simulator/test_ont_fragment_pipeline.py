@@ -131,3 +131,24 @@ def test_coverage_is_total_depth_over_haplotypes() -> None:
     mols = build_fragment_molecules(sources, n, 6000, 0.5, MoleculeModel(), random.Random(3))
     total_depth = sum(len(m.seq) for m in mols) / (sum(map(len, sources)) / len(sources))
     assert total_depth == pytest.approx(100, rel=0.12)
+
+
+def test_fragment_pipeline_forwards_allele_weights(tmp_path: Path) -> None:
+    triploid = tmp_path / "mosaic.fa"
+    triploid.write_text(
+        ">h1\n" + "A" * 3000 + "\n>h2\n" + "C" * 3000 + "\n>h3\n" + "G" * 3000 + "\n"
+    )
+    config = {
+        "ont_fragment_params": {
+            "n_reads": 600,
+            "length_median": 1000,
+            "seed": 42,
+            "allele_weights": [0.5, 0.35, 0.15],
+        }
+    }
+    _, sim, _ = _run(tmp_path, triploid, config)
+    molecules = sim.call_args.args[0]
+    counts = [sum(m.hap == h for m in molecules) for h in (1, 2, 3)]
+    assert counts[0] / 600 == pytest.approx(0.5, abs=0.06)
+    assert counts[1] / 600 == pytest.approx(0.35, abs=0.06)
+    assert counts[2] / 600 == pytest.approx(0.15, abs=0.05)

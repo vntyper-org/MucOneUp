@@ -1,9 +1,8 @@
-"""Illumina fragment sidecar writer and read origin parser."""
+"""Illumina fragment sidecar read origin parser."""
 
 from __future__ import annotations
 
 import csv
-import gzip
 import itertools
 import logging
 from array import array
@@ -11,24 +10,11 @@ from collections.abc import Iterator
 
 from muc_one_up.exceptions import ReadSimulationError
 from muc_one_up.read_simulator.source_tracking import ReadOrigin
+from muc_one_up.read_simulator.utils.fastq_utils import iter_fastq
 
 logger = logging.getLogger(__name__)
 
 FRAGMENT_ORIGIN_FIELDS = ("fragment_index", "chrom", "fstart", "fend", "strand")
-
-
-def write_fragment_origins(fragments: list[dict], output_path: str) -> None:
-    """Write fragment origin data to a TSV sidecar file.
-
-    Args:
-        fragments: List of dicts with keys: fragment_index, chrom,
-            fstart, fend, strand.
-        output_path: Path to write the TSV file.
-    """
-    with open(output_path, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=FRAGMENT_ORIGIN_FIELDS, delimiter="\t")
-        writer.writeheader()
-        writer.writerows(fragments)
 
 
 def parse_illumina_reads(
@@ -119,12 +105,7 @@ def _extract_read_names(fastq_path: str | None) -> Iterator[str]:
         return
 
     try:
-        opener = gzip.open if fastq_path.endswith(".gz") else open
-        with opener(fastq_path, "rt") as f:
-            for line_num, line in enumerate(f):
-                if line_num % 4 == 0:  # Header lines
-                    name = line.strip().lstrip("@")
-                    # Split on whitespace to get the read ID (drop comment fields)
-                    yield name.split()[0] if name else name
+        for read_id, _seq, _qual in iter_fastq(fastq_path):
+            yield read_id
     except (FileNotFoundError, OSError) as e:
         logger.warning("Could not read FASTQ for read names: %s", e)

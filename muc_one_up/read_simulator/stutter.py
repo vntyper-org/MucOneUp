@@ -182,7 +182,10 @@ class StutterTable:
     pmfs: Mapping[str, Pmf]
     min_len: int = MIN_RUN_LEN
     fallback: StutterFallback | None = None
-    _resolved: dict[str, Pmf | None] = field(
+    _resolved: dict[tuple[str, int, str], Pmf | None] = field(
+        default_factory=dict, init=False, compare=False, repr=False, hash=False
+    )
+    _cum_resolved: dict[tuple[str, int, str], tuple[tuple[int, float], ...]] = field(
         default_factory=dict, init=False, compare=False, repr=False, hash=False
     )
     _generic_bases: set[str] = field(
@@ -216,23 +219,36 @@ class StutterTable:
 
     def resolve(self, base: str, length: int, strand: str) -> Pmf | None:
         """The pmf used for a run; None when there is no entry and no fallback."""
-        key = f"{base}{length}|{strand}"
-        if key not in self._resolved:
-            self._resolved[key] = self._lookup(base, length, strand)
-        return self._resolved[key]
+        tkey = (base, length, strand)
+        if tkey not in self._resolved:
+            self._resolved[tkey] = self._lookup(base, length, strand)
+        return self._resolved[tkey]
+
+    def _cum_for(self, base: str, length: int, strand: str) -> tuple[tuple[int, float], ...]:
+        tkey = (base, length, strand)
+        cum_pmf = self._cum_resolved.get(tkey)
+        if cum_pmf is None:
+            pmf = self.resolve(base, length, strand)
+            if pmf:
+                acc = 0.0
+                cum_pmf = tuple((d, (acc := acc + p)) for d, p in pmf)
+            else:
+                cum_pmf = ()
+            self._cum_resolved[tkey] = cum_pmf
+        return cum_pmf
 
     def sample(self, base: str, length: int, strand: str, rng: random.Random) -> int:
         """Draw a length delta; 0 when the run resolves to no pmf."""
-        pmf = self.resolve(base, length, strand)
-        if not pmf:
+        cum_pmf = self._cum_resolved.get((base, length, strand))
+        if cum_pmf is None:
+            cum_pmf = self._cum_for(base, length, strand)
+        if not cum_pmf:
             return 0
         draw = rng.random()
-        cumulative = 0.0
-        for delta, prob in pmf:
-            cumulative += prob
+        for delta, cumulative in cum_pmf:
             if draw < cumulative:
                 return delta
-        return pmf[-1][0]
+        return cum_pmf[-1][0]
 
     def _lookup(self, base: str, length: int, strand: str) -> Pmf | None:
         pmf = self.pmfs.get(f"{base}{length}|{strand}") or self.pmfs.get(f"{base}{length}|both")

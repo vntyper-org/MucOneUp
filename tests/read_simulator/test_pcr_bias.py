@@ -174,3 +174,57 @@ class TestMadritschR10Preset:
     def test_default_preset_unchanged(self) -> None:
         model = PCRBiasModel.from_preset("default")
         assert (model.e_max, model.alpha, model.cycles) == (0.95, 0.00005, 25)
+
+
+class TestMultiAlleleWeightedSplit:
+    """Tests for optional multi-haplotype and mosaic VAF allele_weights."""
+
+    def test_no_bias_reproduces_exact_mosaic_weights(self) -> None:
+        model = PCRBiasModel.from_preset("no_bias")
+        counts = model.compute_multi_allele_split(
+            1000, [2500, 3500, 4500], allele_weights=[0.5, 0.35, 0.15]
+        )
+        assert counts == [500, 350, 150]
+        assert sum(counts) == 1000
+
+    def test_length_bias_compounds_with_mosaic_weights(self) -> None:
+        model = PCRBiasModel.from_preset("madritsch2025_r10")
+        counts = model.compute_multi_allele_split(
+            1000, [2700, 4700, 2700], allele_weights=[0.5, 0.35, 0.15]
+        )
+        assert sum(counts) == 1000
+        # Equal-length hap1 (0.5) vs hap3 (0.15) keep ~3.33x ratio; long hap2 is penalized by PCR bias
+        assert counts[0] / counts[2] == pytest.approx(0.5 / 0.15, rel=0.02)
+        assert counts[1] < 350
+
+    def test_stochastic_multi_allele_reproducible_and_exact_sum(self) -> None:
+        model = PCRBiasModel.from_preset("default", stochastic=True)
+        c1 = model.compute_multi_allele_split(
+            500, [2500, 3000, 3500], allele_weights=[0.5, 0.35, 0.15], seed=7
+        )
+        c2 = model.compute_multi_allele_split(
+            500, [2500, 3000, 3500], allele_weights=[0.5, 0.35, 0.15], seed=7
+        )
+        assert c1 == c2 and sum(c1) == 500
+        assert c1[0] > c1[1] > c1[2] > 0
+
+    @pytest.mark.parametrize(
+        "weights,match",
+        [
+            ([0.5, 0.5], "length"),
+            ([0.5, -0.1, 0.6], "finite and >= 0"),
+            ([0.0, 0.0, 0.0], "positive sum|sum to a positive"),
+        ],
+    )
+    def test_invalid_weights_rejected(self, weights: list[float], match: str) -> None:
+        model = PCRBiasModel.from_preset("no_bias")
+        with pytest.raises(ValueError, match=match):
+            model.compute_multi_allele_split(100, [2000, 3000, 4000], allele_weights=weights)
+
+    def test_stochastic_multi_allele_no_int64_overflow_at_max_cycles(self) -> None:
+        """Max allowed cycles=54 must not overflow int64 even for [1, 0, 0] weights."""
+        model = PCRBiasModel(e_max=1.0, alpha=0.0, cycles=54, stochastic=True)
+        counts = model.compute_multi_allele_split(
+            100, [2000, 2000, 2000], allele_weights=[1.0, 0.0, 0.0], seed=1
+        )
+        assert counts == [100, 0, 0]

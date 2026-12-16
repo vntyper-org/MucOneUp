@@ -189,12 +189,14 @@ def find_orfs_in_memory(
         stops = ["TAA", "TAG", "TGA"]
     if starts is None:
         starts = ["ATG"]
+    # orfipy_core requires 'f'/'r'/'b'; normalize documented '+'/'-' aliases
+    orfipy_strand = {"+": "f", "-": "r"}.get(strand, strand)
     return list(
         orfipy_core.orfs(
             seq,
             minlen=min_len,
             maxlen=max_len,
-            strand=strand,
+            strand=orfipy_strand,
             starts=starts,
             stops=stops,
             include_stop=include_stop,

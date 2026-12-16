@@ -118,6 +118,7 @@ def align_and_refine(
             capture_bed=Path(capture_bed) if capture_bed else None,
             flanking_size=flanking_size,
             samtools_cmd=tools.get("samtools", "samtools"),
+            bedtools_cmd=tools.get("bedtools", "bedtools"),
         )
 
         # Track pre-bias BAM as intermediate before replacement

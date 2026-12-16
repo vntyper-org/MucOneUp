@@ -32,9 +32,13 @@ def _write(tmp_path: Path, config: dict, platform: str) -> dict[str, str]:
 
 def test_ont_amplicon_reports_amplicon_fields_not_nanosim(tmp_path):
     config = {
-        "read_simulation": {"coverage": 500, "assay_type": "amplicon"},
+        "read_simulation": {"coverage": 150, "assay_type": "amplicon"},
         "nanosim_params": {"coverage": 200, "min_read_length": 2000, "max_read_length": 7500},
-        "ont_amplicon_params": {"model_type": "qshmm", "model_file": "QSHMM-ONT-HQ.model"},
+        "ont_amplicon_params": {
+            "coverage": 500,
+            "model_type": "qshmm",
+            "model_file": "QSHMM-ONT-HQ.model",
+        },
         "amplicon_params": {"pcr_bias": {"preset": "madritsch2025_r10"}},
     }
     meta = _write(tmp_path, config, "ONT")
@@ -62,7 +66,8 @@ def test_pacbio_amplicon_reports_model_passes_and_default_preset(tmp_path):
     }
     meta = _write(tmp_path, config, "PacBio")
 
-    assert meta["Template_molecules"] == "100"
+    # pacbio_params.coverage wins over Illumina read_simulation.coverage
+    assert meta["Template_molecules"] == "30"
     assert meta["Pass_num"] == "5"
     assert meta["Model_type"] == "errhmm"
     assert meta["Model_file"] == "ERRHMM-SEQUEL.model"
@@ -81,6 +86,7 @@ def test_amplicon_pcr_bias_fields(tmp_path, pcr_bias, expected):
     }
     meta = _write(tmp_path, config, "ONT")
 
+    assert meta["Template_molecules"] == "30"
     assert meta["PCR_bias_preset"] == expected
     assert meta["PCR_stochastic"] == str(bool(pcr_bias.get("stochastic")))
 
@@ -148,6 +154,27 @@ def test_fragment_simulator_reports_fragment_not_nanosim_rows(tmp_path):
     assert meta["Fragment_reads"] == "800"
     assert meta["Fragment_length_median"] == "6000"
     assert meta["Fragment_length_sigma"] == "0.5"
+
+
+def test_fragment_simulator_uses_fragment_coverage_and_handles_minimal_config(tmp_path):
+    from muc_one_up.read_simulator.utils.metadata_writer import _fragment_rows
+
+    # Minimal config without read_simulation key must not raise KeyError
+    rows = dict(_fragment_rows({"ont_fragment_params": {"coverage": 42.5}}))
+    assert rows["Coverage"] == 42.5
+    assert rows["Fragment_reads"] is None
+
+    # Default matches ont_fragment_pipeline (30.0), ignoring read_simulation.coverage
+    meta = _write_extra(
+        tmp_path,
+        {
+            "read_simulation": {"simulator": "ont-fragments", "coverage": 150},
+            "ont_fragment_params": {"length_median": 5000, "length_sigma": 0.4},
+        },
+        "ONT",
+        None,
+    )
+    assert meta["Coverage"] == "30.0"
 
 
 def test_legacy_metadata_has_no_new_rows(tmp_path):

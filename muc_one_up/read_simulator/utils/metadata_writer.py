@@ -70,9 +70,11 @@ def _fragment_rows(config: dict) -> MetadataRows:
     from ..ont_fragment_pipeline import _fragment_settings
 
     _, fragments, params = _fragment_settings(config)
+    n_reads = params.get("n_reads")
+    cov = params.get("coverage")
     rows: MetadataRows = [
-        ("Fragment_reads", params.get("n_reads")),
-        ("Coverage", None if params.get("n_reads") else config["read_simulation"].get("coverage")),
+        ("Fragment_reads", n_reads),
+        ("Coverage", None if n_reads is not None else (cov if cov is not None else 30.0)),
         ("Fragment_length_median", fragments.length_median),
         ("Fragment_length_sigma", fragments.length_sigma),
         ("Flank_fasta", params.get("flank_fasta")),
@@ -105,14 +107,13 @@ def _pcr_bias_rows(pcr_cfg: dict) -> MetadataRows:
 def _amplicon_rows(config: dict, platform: str) -> MetadataRows:
     """Return amplicon parameters (template count, model, PCR bias).
 
-    Template molecules follow the amplicon pipelines: ``read_simulation.coverage``,
-    falling back to ``pacbio_params.coverage`` for PacBio.
+    Template molecules follow the amplicon pipelines: ``pacbio_params.coverage``
+    or ``ont_amplicon_params.coverage``, defaulting to 30 when unset.
     """
     is_pacbio = platform == "PacBio"
     params = config.get("pacbio_params" if is_pacbio else "ont_amplicon_params", {})
-    templates = config.get("read_simulation", {}).get("coverage")
-    if templates is None and is_pacbio:
-        templates = params.get("coverage")
+    cov = params.get("coverage")
+    templates = int(cov) if cov is not None else 30
     rows: MetadataRows = [
         ("Template_molecules", templates),
         ("Model_type", params.get("model_type")),

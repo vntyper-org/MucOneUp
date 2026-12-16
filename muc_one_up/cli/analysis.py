@@ -36,6 +36,23 @@ def _add_companion_fields(
     report.update(fields)
 
 
+def _resolved_mutation_targets(
+    mutation_positions: Any, cli_targets: list[str] | None
+) -> list[str] | None:
+    """Format resolved mutation targets as ``['hap,rep', ...]``, falling back to CLI targets."""
+    if not mutation_positions:
+        return cli_targets
+    formatted: list[str] = []
+    for target in mutation_positions:
+        if hasattr(target, "haplotype_index") and hasattr(target, "repeat_index"):
+            formatted.append(f"{target.haplotype_index},{target.repeat_index}")
+        elif isinstance(target, (tuple, list)) and len(target) == 2:
+            formatted.append(f"{target[0]},{target[1]}")
+        else:
+            formatted.append(str(target))
+    return formatted
+
+
 def write_simulation_statistics(
     args,
     config,
@@ -76,6 +93,10 @@ def write_simulation_statistics(
         logging.error(f"Unexpected error collecting provenance metadata: {e}", exc_info=True)
         provenance_info = None
 
+    resolved_targets = _resolved_mutation_targets(
+        mutation_positions, getattr(args, "mutation_targets", None)
+    )
+
     if dual_mutation_mode:
         normal_stats_report = generate_simulation_statistics(
             start_time=iteration_start,
@@ -92,7 +113,10 @@ def write_simulation_statistics(
             end_time=iteration_end,
             simulation_results=mutated_results,
             config=config,
-            mutation_info={"mutation_name": mutation_pair[1]},
+            mutation_info={
+                "mutation_name": mutation_pair[1],
+                "mutation_targets": resolved_targets,
+            },
             vntr_coverage=vntr_coverage_stats,
             applied_snp_info=applied_snp_info_mut,
             provenance_info=provenance_info,
@@ -125,7 +149,7 @@ def write_simulation_statistics(
         if args.mutation_name:
             mutation_info = {
                 "mutation_name": args.mutation_name,
-                "mutation_targets": args.mutation_targets,
+                "mutation_targets": resolved_targets,
             }
 
         stats_report = generate_simulation_statistics(
@@ -310,6 +334,7 @@ def run_orf_analysis_standalone(
     left_const: str | None = None,
     right_const: str | None = None,
     toxic_config: dict[str, Any] | None = None,
+    repeats_dict: dict[str, str] | None = None,
 ) -> None:
     """Run ORF prediction and toxic protein detection on a FASTA file.
 
@@ -320,6 +345,13 @@ def run_orf_analysis_standalone(
     from Bio.Seq import Seq
     from Bio.SeqRecord import SeqRecord
 
+    from ..analysis.frameshift import (
+        EXON2_3P_LEN_BP,
+        EXON2_SPLICE_DONOR,
+        Exon2FrameshiftResult,
+        analyze_exon2_frameshift,
+        summarize_diploid_frameshift,
+    )
     from ..exceptions import MucOneUpError, ValidationError
     from ..read_simulator.utils.sequence_utils import reverse_complement
     from ..toxic_protein_detector import scan_orf_fasta
@@ -341,8 +373,56 @@ def run_orf_analysis_standalone(
     orf_output = out_path / f"{out_base}.orfs.fa"
 
     predicted_orfs: list[SeqRecord] = []
+    exon2_results: list[Exon2FrameshiftResult] = []
+    exon2_record_ids: list[str] = []
+    vntr_orf_ids: set[str] = set()
+    has_dna_flanks = _is_dna(left_const) and _is_dna(right_const)
+    donor_end = EXON2_3P_LEN_BP + len(EXON2_SPLICE_DONOR)
+    left_check_len = min(len(left_const), 60) if (has_dna_flanks and left_const) else 0
+    expected_left_suffix = (
+        left_const[-left_check_len:].upper()
+        if (has_dna_flanks and left_const and left_check_len)
+        else ""
+    )
+    expected_right_prefix = (
+        right_const[:EXON2_3P_LEN_BP].upper() if (has_dna_flanks and right_const) else ""
+    )
+
     for record in records:
         dna_seq = str(record.seq).upper()
+        record_vntr_span: tuple[int, int] | None = None
+        if has_dna_flanks and left_const and right_const:
+            left_len = len(left_const)
+            right_len = len(right_const)
+            if len(dna_seq) >= left_len + right_len:
+                vntr_end = len(dna_seq) - right_len
+                left_window = dna_seq[left_len - left_check_len : left_len]
+                right_seq = dna_seq[vntr_end:]
+                # Validate both 5' left flank (>=90% over 60 bp immediately before VNTR)
+                # and 3' Exon-2 boundary (Intron-2 GTGAGT splice donor + >=90% over 324 bp)
+                # so left-trimmed WT or unrelated >=20 kb FASTAs never emit bogus MUC1-fs stats.
+                left_ok = left_check_len > 0 and sum(
+                    a == b for a, b in zip(left_window, expected_left_suffix, strict=True)
+                ) >= int(0.9 * left_check_len)
+                right_ok = (
+                    len(right_seq) >= donor_end
+                    and right_seq[EXON2_3P_LEN_BP:donor_end] == EXON2_SPLICE_DONOR
+                    and len(expected_right_prefix) == EXON2_3P_LEN_BP
+                    and sum(
+                        a == b
+                        for a, b in zip(
+                            right_seq[:EXON2_3P_LEN_BP], expected_right_prefix, strict=True
+                        )
+                    )
+                    >= int(0.9 * EXON2_3P_LEN_BP)
+                )
+                if left_ok and right_ok:
+                    vntr_seq = dna_seq[left_len:vntr_end]
+                    exon2_results.append(
+                        analyze_exon2_frameshift(vntr_seq, right_seq, repeats_dict=repeats_dict)
+                    )
+                    exon2_record_ids.append(record.id)
+                    record_vntr_span = (left_len, vntr_end)
         try:
             orfs = find_orfs_in_memory(
                 seq=dna_seq,
@@ -371,6 +451,13 @@ def run_orf_analysis_standalone(
             if orf_aa_prefix and not peptide.startswith(orf_aa_prefix):
                 continue
             orf_id = f"{record.id}_ORF.{orf_count}"
+            if (
+                record_vntr_span is not None
+                and strand == "+"
+                and start < record_vntr_span[1]
+                and stop > record_vntr_span[0]
+            ):
+                vntr_orf_ids.add(orf_id)
             desc = f"[{start}-{stop}]({strand}) type:complete"
             predicted_orfs.append(SeqRecord(Seq(peptide), id=orf_id, description=desc))
 
@@ -402,9 +489,42 @@ def run_orf_analysis_standalone(
         if "toxic_cutoff" in toxic_config:
             detection_kwargs["toxic_detection_cutoff"] = toxic_config["toxic_cutoff"]
 
-    stats = scan_orf_fasta(
-        str(orf_output), left_const=left_pep, right_const=right_pep, **detection_kwargs
+    stats: dict[str, Any] = dict(
+        scan_orf_fasta(
+            str(orf_output), left_const=left_pep, right_const=right_pep, **detection_kwargs
+        )
     )
+    if exon2_results:
+        muc1_fs_summary = summarize_diploid_frameshift(exon2_results, record_ids=exon2_record_ids)
+        # Keep orf_stats.json strictly a flat dict[orf_header, metrics] for backwards
+        # compatibility by attaching per-haplotype exon2_frameshift only to forward-strand
+        # VNTR-overlapping ORFs, and write the sample-level summary to a companion JSON file.
+        by_record = {
+            rec_id: {
+                **res.to_dict(),
+                "wt_allele_repeats": muc1_fs_summary["wt_allele_repeats"],
+                "mut_allele_repeats": muc1_fs_summary["mut_allele_repeats"],
+            }
+            for rec_id, res in zip(exon2_record_ids, exon2_results, strict=True)
+        }
+        for orf_header, metrics in stats.items():
+            if not isinstance(metrics, dict):
+                continue
+            token = orf_header.split(maxsplit=1)[0]
+            if "_ORF." in token and token in vntr_orf_ids:
+                rec_id = token.rsplit("_ORF.", 1)[0]
+                if rec_id in by_record:
+                    metrics["exon2_frameshift"] = by_record[rec_id]
+
+        fs_stats_file = out_path / f"{out_base}.muc1_fs_stats.json"
+        try:
+            with fs_stats_file.open("w") as f:
+                json.dump(muc1_fs_summary, f, indent=4)
+        except Exception as e:
+            raise MucOneUpError(
+                f"Failed to write MUC1-fs summary stats to {fs_stats_file}: {e}"
+            ) from e
+        logging.info("MUC1-fs Exon-2 summary stats written: %s", fs_stats_file)
 
     stats_file = out_path / f"{out_base}.orf_stats.json"
     try:
