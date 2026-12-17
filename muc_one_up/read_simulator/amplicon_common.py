@@ -329,6 +329,10 @@ def simulate_truth_tracked_amplicons(
     needs_bounds = bool(
         model.unit_stutter_rate
         or (
+            getattr(model, "pcr_stutter_mode", "independent") == "cycle_branching"
+            and getattr(model, "pcr_slip_rate_per_cycle", 0.0)
+        )
+        or (
             model.chimera_mode == "unit_boundary"
             and model.chimera_rate
             and len(prep.amplicon_sequences) >= 2

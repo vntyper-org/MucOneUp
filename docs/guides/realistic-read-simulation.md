@@ -10,11 +10,11 @@ frameshift detection.
 ```bash
 # Realistic ONT R10.4.1 PCR amplicons with per-read truth, FASTQ only
 muconeup --config config.json reads amplicon --platform ont sample.001.simulated.fa \
-  --read-profile ont_r10_sup_amplicon_v4 --coverage 3000 --seed 7 --no-align
+  --read-profile ont_r10_sup_amplicon_v6 --coverage 3000 --seed 7 --no-align
 
 # Genomic / targeted ONT reads from sampled fragments
 muconeup --config config.json reads ont --simulator pbsim3-fragments sample.001.simulated.fa \
-  --read-profile ont_r10_genomic_v2 --n-reads 800 --seed 7 --no-align
+  --read-profile ont_r10_genomic_v3 --n-reads 800 --seed 7 --no-align
 
 # List built-in profiles
 muconeup reads profiles
@@ -31,8 +31,8 @@ optional in the examples above.
 | Part | Effect |
 | --- | --- |
 | `config_overrides` | Values merged into `ont_amplicon_params`, `pacbio_params`, `amplicon_params` (for example the PCR preset), validated against the config schema |
-| `molecules` | Molecule model: strand mix, PCR smear (single-junction deletion products), whole-repeat-unit PCR stutter, between-allele chimeras, concatemers, off-target short products, a strand-aware homopolymer stutter table and its `stutter_fallback` for runs without a fitted entry |
-| `errors` (optional) | Empirical error channel used instead of pbsim3 |
+| `molecules` | Molecule model: strand mix, PCR smear (single-junction deletion products), whole-repeat-unit PCR stutter (`independent` or clonal `cycle_branching`), between-allele chimeras (`fraction` or homologous `unit_boundary`), concatemers, off-target short products, a strand-aware homopolymer stutter table and its `stutter_fallback` for runs without a fitted entry |
+| `errors` (optional) | Empirical error channel used instead of pbsim3 (`rng_mode`: `per_base_v1` or `skip_blake2b_v2`) |
 | `fragments` | Log-normal read-length model for `--simulator pbsim3-fragments` |
 | `provenance` | Data source, derivation method, the stutter fit (`stutter_fit`: fitted and excluded keys, minimum n, fallback rule) and the validation report |
 
@@ -54,30 +54,35 @@ be named in the config file as `"read_model": {"profile": "<name or path>"}`.
 | `ont_r10_sup_amplicon_v2` | empirical | as `_v1`, plus per-strand error rates | `_v1` plus `errors.strand_rates`: every per-strand mismatch, insertion and deletion rate within 11% of the target on the MucSim-Bench standard set (30 cases; `_v1`: −30% to +39%) |
 | `ont_r10_sup_amplicon_v3` | empirical | as `_v2`, plus whole-unit PCR stutter | `_v2` plus `molecules.unit_stutter_rate`/`unit_stutter_pmf`: span-offset Jensen-Shannon distance 0.162 / 0.181 (< 55 / ≥ 55 units; `_v2`: 0.186 / 0.187; target ≤ 0.1); per-strand error rates unchanged (30 cases) |
 | `ont_r10_sup_amplicon_v4` | empirical | as `_v3`, refitted | `_v3` with `errors.strand_rates` and the unit stutter refitted: span-offset Jensen-Shannon distance 0.075 / 0.076 (`_v3`: 0.086 / 0.107; symmetric scoring, see [Calibration status](#calibration-status)); every per-strand rate within 2% (30 cases) |
+| `ont_r10_sup_amplicon_v5` | empirical | as `_v4`, plus PRJEB92208 off-peak / between-allele / multi-anchor composition (6 diploid pairs) | `_v4` with refitted smear/chimera/concatemer rates, homologous `unit_boundary` chimeras, and interior/non-canonical unit stutter protection: between-allele median 0.0230 vs 0.0229 target, smear 0.2365 vs 0.2361, multi-anchor 0.0230 vs 0.0240 |
+| `ont_r10_sup_amplicon_v6` | empirical (`skip_blake2b_v2`) | as `_v5`, with Galton-Watson cycle-branching PCR stutter | replaces independent per-molecule unit stutter with clonal `cycle_branching` (`pcr_cycles=25`, `pcr_cycle_efficiency=0.88`, `pcr_initial_templates=20`, `pcr_slip_rate_per_cycle=0.009`) and `skip_blake2b_v2` RNG; errors, stutter table, and unit protection preserved from `_v5` |
+| `ont_r10_duplex_amplicon_v1` | empirical (`skip_blake2b_v2`) | literature parametric ONT R10.4.1 Kit 14 Duplex (~Q30) + PRJEB92208 library composition | `literature_parametric`: ~Q30 modal quality, ~1.5% C7 deletion rate (+ 1.6%, − 1.4%), `cycle_branching` unit stutter, and `skip_blake2b_v2` RNG |
 | `ont_r10_genomic_v2` | empirical | as `_v1`, plus per-strand error rates | `_v1` plus `errors.strand_rates`: every per-strand rate within 10% (30 cases; `_v1`: −27% to +40%). Read lengths are not fitted, so the spanning fraction is not calibrated |
+| `ont_r10_genomic_v3` | empirical | as `_v2`, refitted on a real-like 73-unit template (~0.626 C7/60bp) | refits `errors.strand_rates` to remove the `+` deletion overshoot seen on `_v2` (matching `amplicon_v4`'s ~0.626 C7/60bp template density); total error 0.38% vs 0.40% target |
 | `hifi_amplicon_v1` | pbsim3 + ccs | none (generic) | strand mix only; not calibrated to real HiFi data |
+| `hifi_revio_amplicon_v2` | empirical (`skip_blake2b_v2`) | literature parametric PacBio Revio HiFi (~Q33; Wenger et al. 2019, Hon et al. 2020) | `literature_parametric`: ~Q33 (>99.9% accuracy), <0.5% C7 deletion rate (0.32% configured), `cycle_branching` unit stutter, and `skip_blake2b_v2` RNG; requires no `pbsim3`/`ccs` |
 
-Use `ont_r10_sup_amplicon_v4` and `ont_r10_genomic_v2` for new work. Older
+Use `ont_r10_sup_amplicon_v6` (or `ont_r10_sup_amplicon_v5` if you need independent per-molecule unit stutter) and `ont_r10_genomic_v3` for new ONT work, `ont_r10_duplex_amplicon_v1` for Q30 ONT duplex amplicons, and `hifi_revio_amplicon_v2` for fast empirical PacBio Revio HiFi amplicons (`hifi_amplicon_v1` remains for legacy `pbsim3` + `ccs` runs). Older
 profiles are kept unchanged so that runs made with them reproduce: `_v2`
-differs from `_v1` only in the error channel's strand symmetry, the amplicon
-`_v3` differs from `_v2` only in the unit stutter, and `_v4` differs from
-`_v3` only in the refitted values of both (#131). There is no
-genomic `_v3`: WGS libraries have no PCR, and the public WGS target has a
-single allele with 27 on-peak reads, too few to fit a stutter rate.
+differs from `_v1` only in the error channel's strand symmetry, `_v3`
+differs from `_v2` only in the unit stutter, `_v4` differs from
+`_v3` only in the refitted values of both (#131), `_v5` refits the
+smear/chimera/concatemer rates and enables unit-boundary chimeras plus Repeat 1/9
+and non-canonical unit stutter protection, and `_v6` switches whole-unit stutter
+to clonal `cycle_branching` with `skip_blake2b_v2`. `ont_r10_genomic_v3` updates
+only `errors.strand_rates` from `_v2`; WGS profiles have no PCR, and the public
+WGS target has a single allele with 27 on-peak reads, too few to fit a stutter rate.
 
 The genomic profiles' read lengths are a generic default (median 6 kb,
 sigma 0.5), not a fit: the two public WGS runs have read-length medians of
 about 107 kb and 0.9 kb, which no single log-normal fits. Set
 `--read-length-median`/`--read-length-sigma` for your library.
 
-The amplicon profile reproduces the measured library composition:
+For `ont_r10_sup_amplicon_v5` and `_v6`, the amplicon library composition matches PRJEB92208:
 
-- smear products in about 24% of amplicon slots;
-- chimeras 2.3% and concatemers 2.4%;
-- whole-unit PCR stutter: a full product loses or gains whole repeat units
-  with probability 0.0016 per VNTR unit in `_v4` (about 9% of a 60-unit
-  allele; −1 / −2 units in 77 / 23% of cases), 0.0024 in `_v3` (−1 / −2 / +1
-  units in 78 / 16 / 6%);
+- smear products in 22.5% of amplicon slots (`_v1`–`_v4`: ~24%);
+- homologous unit-boundary chimeras 0.5% and concatemers 0.8% (`_v1`–`_v4`: 2.3% fraction-cut chimeras and 2.4% concatemers);
+- whole-unit PCR stutter restricted to interior canonical units (`unit_stutter_interior_margin=1`, `unit_stutter_skip_noncanonical=true`, protecting Repeat 1/9 primers/anchors and planted mutations/SNPs): `_v5` uses independent per-molecule draws (`0.0016` per VNTR unit; −1 / −2 units in 77 / 23% of cases), while `_v6` uses clonal Galton-Watson `cycle_branching` (25 cycles, efficiency 0.88, 20 initial templates, 0.009 slip/cycle);
 - about 30% off-target reads (median ~367 bp);
 - the measured PCR length bias (`madritsch2025_r10`: ln(long/short) ≈ −0.056 per repeat unit).
 
@@ -101,8 +106,11 @@ unit support are scored).
 | `ont_r10_sup_amplicon_v2` | −3% to +7%; all-strand deletion +11% (#208) | 0.186 / 0.187 (#208) | 0.133 / 0.163 (MucOneSpan #93) | 0.0 median (#208) |
 | `ont_r10_sup_amplicon_v3` | as `_v2`: `+` deletion +7% (#210) | 0.162 / 0.181 (#210) | 0.086 / 0.107 (MucOneSpan #93) | 0.053 median of the 8 cases with alleles ≥ 6 units apart (this release) |
 | `ont_r10_sup_amplicon_v4` | −1% to +1%; all-strand deletion +7% (this release) | 0.168 / 0.141 (this release) | **0.075 / 0.076** (this release) | 0.050 median of the 8 cases with alleles ≥ 6 units apart (this release) |
+| `ont_r10_sup_amplicon_v5` | same `errors` as `_v4` (total error 2.19% vs 2.14% target) | not measured on MucSim-Bench v4 | not measured on MucSim-Bench v4 | **0.0230** median across 6 PRJEB92208-matched pairs (target 0.0229) |
+| `ont_r10_sup_amplicon_v6` | same `errors` rates as `_v4`/`_v5` (`skip_blake2b_v2`) | not measured on MucSim-Bench v4 | not measured on MucSim-Bench v4 | clonal `cycle_branching` over `_v5` rates |
 | `ont_r10_genomic_v1` | −27% to +40% (#208) | no span target | no span target | no span target |
 | `ont_r10_genomic_v2` | −7% to +10% (#208) | no span target | no span target | no span target |
+| `ont_r10_genomic_v3` | refitted on 73-unit ~0.626 C7/60bp template (total error 0.38% vs 0.40% target) | no span target | no span target | no span target |
 
 What the `_v4` refit changed, in plain words:
 
@@ -125,13 +133,10 @@ What the `_v4` refit changed, in plain words:
   those bins now hold 0.077. The +1 unit ratio is already reached by the
   peak's right edge, so its fitted share is 0.
 
-The span and per-strand error criteria of #131 are met with symmetric scoring.
-Between alleles is not: in the 8 standard cases whose alleles differ by
-6 units or more (as in all 9 real libraries), the simulated fraction is about
-twice the real one (0.050 against 0.016–0.026 for real libraries with
-12–22 units difference). The other 22 cases differ by less than 6 units
-(16 by 2 units or less), so the between-alleles window, more than 1.5 units
-from both alleles, is narrow or empty, and the median over all 30 cases is 0.
+In `_v5` / `_v6`, refitting smear (0.225), chimera (0.005 with `unit_boundary`),
+and concatemer (0.008) rates brings the simulated between-alleles median on 6
+PRJEB92208-matched pairs (40/72 to 61/83 units) to **0.0230** against the real
+0.0229 target (smear fraction 0.2365 vs 0.2361; multi-anchor 0.0230 vs 0.0240).
 
 ## Why an empirical error channel?
 
@@ -142,7 +147,7 @@ MUC1 amplicons show about 2.1% error, with C7 read correctly 52% (+ strand) and
 89% (− strand) of the time.
 
 Injected stutter can add noise but cannot remove pbsim3's own, so realistic ONT
-profiles use the empirical channel:
+profiles (and `hifi_revio_amplicon_v2`) use the empirical channel:
 
 - mismatch, insertion and deletion rates outside homopolymer runs, optionally
   per read strand (`errors.strand_rates`, keys `+`/`-`), because R10.4.1
@@ -153,7 +158,8 @@ profiles use the empirical channel:
 - Phred qualities scaled for basecaller over-confidence.
 
 Homopolymer runs are left to the stutter table, so that table equals the
-measured spectrum. pbsim3 remains the default when no profile is used.
+measured spectrum. pbsim3 remains the default when no profile is used (or with
+`hifi_amplicon_v1`).
 
 ## Homopolymer stutter coverage
 
@@ -232,7 +238,7 @@ then get no extra stutter, because pbsim3 adds its own homopolymer errors.
 | `strand` | `+`: read in haplotype orientation (MUC1 C-runs read as C); `-`: reverse complement |
 | `src_start`, `src_end` | 0-based, end-exclusive source interval: amplicon products use amplicon coordinates, off-target products haplotype coordinates, fragments coordinates in the fragment source (left flank + haplotype + right flank, so haplotype position = `src_start` − left flank length when `--flank-fasta` is used) |
 | `n_hp_edits`, `hp_edits` | Injected homopolymer changes as `pos:base:true>new`; `pos` is 0-based in the product before strand orientation (after a smear deletion, chimera junction or concatemer join), not in amplicon coordinates |
-| `detail` | Smear deletion interval (`deletion:a-b`), unit stutter (`unit_stutter:k:a-b`: whole units `[a, b)` deleted for k < 0 or duplicated for k > 0, amplicon coordinates) or chimera junction (`junction:a|b`) |
+| `detail` | Smear deletion interval (`deletion:a-b`), unit stutter (`unit_stutter:k:a-b`: whole units `[a, b)` deleted for k < 0 or duplicated for k > 0 in original amplicon coordinates; in `cycle_branching` mode, multiple clonal slippage events across PCR cycles are comma-separated in chronological order, e.g. `unit_stutter:-1:120-180,unit_stutter:+1:240-300`), or chimera junction (`junction:a|b`) |
 
 The run's `*_metadata.tsv` records `Read_profile`, `Read_profile_sha256` and
 `Read_truth` (the manifest file name). Fragment runs record `Fragment_reads`
@@ -301,7 +307,10 @@ homopolymer errors instead.
   (`minimap2 -x map-ont -d GRCh38.fa.map-ont.mmi GRCh38.fa`). Only an index
   named `{reference}.{preset}.mmi` and newer than the FASTA is used.
 - **Speed:** without alignment, the empirical ONT profile produces about 3,000
-  amplicon reads in a few seconds.
+  amplicon reads in a few seconds; `skip_blake2b_v2` profiles
+  (`ont_r10_sup_amplicon_v6`, `ont_r10_duplex_amplicon_v1`,
+  `hifi_revio_amplicon_v2`) use geometric inter-event skip-sampling and
+  fast quality generation for substantially higher throughput.
 - **Genomic flanks:** fragments are sampled as from a window of a longer
   genome: coverage is uniform along the source, and reads that overlap a source
   end are clipped there (flanks are 10 kb by default). `--coverage` is the mean

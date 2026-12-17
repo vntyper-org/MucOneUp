@@ -41,6 +41,7 @@ See Also:
 
 import logging
 import random as _random_module
+from collections.abc import Sequence
 
 from .simulation_statistics import extract_vntr_region, get_repeat_lengths
 from .type_defs import (
@@ -53,6 +54,26 @@ from .type_defs import (
     MutationTarget,
     RepeatUnit,
 )
+
+CONSERVED_ANCHOR_REPEATS: frozenset[str] = frozenset(
+    {"1", "2", "3", "4", "4p", "5", "5C", "6", "6p", "7", "8", "9"}
+)
+
+
+def select_interior_conversion_positions(chain: Sequence[RepeatUnit]) -> list[int]:
+    """Return 1-based interior non-conserved repeat positions (2 .. N-1).
+
+    Skips outer boundary units (1 and N) and conserved 5'/3' anchor repeats
+    (1..5 and 6..9) so permissive motif conversion never alters conserved anchors.
+    """
+    total = len(chain)
+    if total < 3:
+        return []
+    return [
+        idx
+        for idx, unit in enumerate(chain, start=1)
+        if 2 <= idx <= total - 1 and unit.symbol not in CONSERVED_ANCHOR_REPEATS
+    ]
 
 
 def validate_allowed_repeats(mutation_def: MutationDefinition, valid_symbols: set[str]) -> set[str]:
@@ -203,8 +224,11 @@ def apply_mutations(
                     f"allow automatic conversion."
                 )
 
-            # In non-strict mode, force a change to a random allowed repeat
-            new_symbol = _rng.choice(sorted(allowed_repeats))
+            # In non-strict mode, force a change to an allowed repeat
+            if len(allowed_repeats) == 1:
+                new_symbol = next(iter(allowed_repeats))
+            else:
+                new_symbol = _rng.choice(sorted(allowed_repeats))
             logging.warning(
                 "Forcing change at haplotype %d, repeat %d: %s -> %s for mutation '%s'",
                 hap_i,

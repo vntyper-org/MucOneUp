@@ -71,8 +71,9 @@ def simulate_ont_amplicon_pipeline(
 
     from ..type_defs import AmpliconConfig, OntAmpliconConfig
 
+    _ont_raw = config.get("ont_amplicon_params", {})
     amplicon_params = cast(AmpliconConfig, config.get("amplicon_params", {}))
-    ont_params = cast(OntAmpliconConfig, config.get("ont_amplicon_params", {}))
+    ont_params = cast(OntAmpliconConfig, _ont_raw)
     tools = config.get("tools", {})
     rs_raw = config.get("read_simulation", {})
 
@@ -85,7 +86,15 @@ def simulate_ont_amplicon_pipeline(
     # Treat None as missing (possible from partial configs with explicit nulls)
     model_type = ont_params.get("model_type") or "qshmm"
     model_file = ont_params.get("model_file") or "reference/pbsim3/QSHMM-ONT-HQ.model"
-    threads = ont_params.get("threads") or 8
+    threads = int(
+        _ont_raw.get("workers")
+        or ont_params.get("threads")
+        or rs_raw.get("workers")
+        or rs_raw.get("threads")
+        or tools.get("workers")
+        or tools.get("threads")
+        or 8
+    )
     seed = ont_params.get("seed")  # None is valid here (random seed)
     accuracy_mean = ont_params.get("accuracy_mean") or 0.95
     difference_ratio = ont_params.get("difference_ratio")

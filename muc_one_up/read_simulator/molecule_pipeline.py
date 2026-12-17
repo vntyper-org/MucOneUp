@@ -14,12 +14,22 @@ Reads are then relabelled so every read carries molecule truth.
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import hashlib
+import itertools
 import logging
+import math
+import multiprocessing
+import os
 import random
-from collections.abc import Iterable, Mapping, Sequence
+import sys
+import threading
+from collections import deque
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass
+from multiprocessing.pool import ApplyResult
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -40,6 +50,12 @@ from .wrappers.pbsim3_wrapper import run_pbsim3_template_simulation
 from .wrappers.samtools_convert import convert_bam_to_fastq
 
 _READ_PREFIX = "mol"
+_PARALLEL_MIN_BATCH = 256
+_PARALLEL_STREAM_CHUNK = 128
+_HAS_FORK = "fork" in multiprocessing.get_all_start_methods()
+_MP_START_METHOD = (
+    "forkserver" if "forkserver" in multiprocessing.get_all_start_methods() else "spawn"
+)
 
 
 class Sequencer(Protocol):
@@ -178,22 +194,200 @@ def stage_seed(seed: int | None, stage: str) -> int | None:
     return int.from_bytes(digest[:8], "big")
 
 
+def molecule_rng_seed(seed: int | None, mol_idx: int) -> int | None:
+    """Deterministic per-molecule seed via blake2b for worker-invariant RNG."""
+    if seed is None:
+        return None
+    digest = hashlib.blake2b(f"{seed}:{mol_idx}".encode(), digest_size=8).digest()
+    return int.from_bytes(digest, "big")
+
+
+_WORKER_MODELS: dict[str, EmpiricalErrorModel] = {}
+_WORKER_SEED: int | None = None
+
+
+def _init_empirical_worker(models: dict[str, EmpiricalErrorModel], seed: int | None) -> None:
+    global _WORKER_MODELS, _WORKER_SEED
+    _WORKER_MODELS = models
+    _WORKER_SEED = seed
+
+
+def _apply_empirical_chunk(
+    chunk: tuple[int, list[tuple[str, str]]],
+) -> list[tuple[str, str]]:
+    start_idx, items = chunk
+    models = _WORKER_MODELS
+    seed = _WORKER_SEED
+    results: list[tuple[str, str]] = []
+    append = results.append
+    for offset, (seq, strand) in enumerate(items):
+        mol_seed = molecule_rng_seed(seed, start_idx + offset)
+        append(apply_errors(seq, models[strand], random.Random(mol_seed)))
+    return results
+
+
+def _can_use_fork() -> bool:
+    return _HAS_FORK and threading.active_count() == 1
+
+
+def _can_use_multiprocessing() -> bool:
+    if _can_use_fork():
+        return True
+    main_mod = sys.modules.get("__main__")
+    return getattr(main_mod, "__file__", None) != "<stdin>"
+
+
+def _effective_workers(requested: int, total_len: int | None) -> int:
+    cpu_cap = os.cpu_count() or 1
+    capped = min(requested, cpu_cap)
+    if capped <= 1 or not _can_use_multiprocessing():
+        return 1
+    if total_len is None:
+        return min(capped, 2 if cpu_cap <= 4 else 4)
+    if total_len < _PARALLEL_MIN_BATCH:
+        return 1
+    return min(capped, max(2, total_len // 3000))
+
+
+def _iter_parallel_fork(
+    molecules: Iterable[Molecule],
+    models: dict[str, EmpiricalErrorModel],
+    seed: int | None,
+    workers: int,
+    chunk_size: int,
+) -> Iterator[tuple[Molecule, str, str]]:
+    ctx = multiprocessing.get_context("fork")
+    with ctx.Pool(
+        processes=workers,
+        initializer=_init_empirical_worker,
+        initargs=(models, seed),
+    ) as pool:
+        in_flight: deque[tuple[list[Molecule], ApplyResult[list[tuple[str, str]]]]] = deque()
+        max_in_flight = workers * 4
+        mol_iter = iter(molecules)
+        next_idx = 0
+        exhausted = False
+        while not exhausted or in_flight:
+            while not exhausted and len(in_flight) < max_in_flight:
+                chunk_mols = list(itertools.islice(mol_iter, chunk_size))
+                if not chunk_mols:
+                    exhausted = True
+                    break
+                payload = (next_idx, [(m.seq, m.strand) for m in chunk_mols])
+                next_idx += len(chunk_mols)
+                in_flight.append((chunk_mols, pool.apply_async(_apply_empirical_chunk, (payload,))))
+            if in_flight:
+                chunk_mols, res = in_flight.popleft()
+                outputs = res.get()
+                for mol, (read, qual) in zip(chunk_mols, outputs, strict=True):
+                    yield mol, read, qual
+
+
+def _iter_parallel_applied(
+    molecules: Iterable[Molecule],
+    models: dict[str, EmpiricalErrorModel],
+    seed: int | None,
+    workers: int,
+    chunk_size: int,
+) -> Iterator[tuple[Molecule, str, str]]:
+    if _can_use_fork():
+        yield from _iter_parallel_fork(molecules, models, seed, workers, chunk_size)
+        return
+    ctx = multiprocessing.get_context(_MP_START_METHOD)
+    if _MP_START_METHOD == "forkserver":
+        with contextlib.suppress(RuntimeError, ValueError):
+            ctx.set_forkserver_preload(["muc_one_up.read_simulator.molecule_pipeline"])
+    with ProcessPoolExecutor(
+        max_workers=workers,
+        mp_context=ctx,
+        initializer=_init_empirical_worker,
+        initargs=(models, seed),
+    ) as executor:
+        in_flight: deque[tuple[list[Molecule], Future[list[tuple[str, str]]]]] = deque()
+        max_in_flight = workers * 4
+        mol_iter = iter(molecules)
+        next_idx = 0
+        exhausted = False
+        while not exhausted or in_flight:
+            while not exhausted and len(in_flight) < max_in_flight:
+                chunk_mols = list(itertools.islice(mol_iter, chunk_size))
+                if not chunk_mols:
+                    exhausted = True
+                    break
+                payload = (next_idx, [(m.seq, m.strand) for m in chunk_mols])
+                next_idx += len(chunk_mols)
+                in_flight.append((chunk_mols, executor.submit(_apply_empirical_chunk, payload)))
+            if in_flight:
+                chunk_mols, fut = in_flight.popleft()
+                outputs = fut.result()
+                for mol, (read, qual) in zip(chunk_mols, outputs, strict=True):
+                    yield mol, read, qual
+
+
 @dataclass(frozen=True)
 class EmpiricalSequencer:
     """Calibrated in-process error channel; one read per molecule."""
 
     model: EmpiricalErrorModel
+    workers: int = 1
+
+    def __post_init__(self) -> None:
+        if isinstance(self.workers, bool) or not isinstance(self.workers, int) or self.workers < 1:
+            raise ValueError(f"workers must be an integer >= 1, got {self.workers!r}")
+
+    def _iter_applied(
+        self,
+        molecules: Iterable[Molecule],
+        models: dict[str, EmpiricalErrorModel],
+        seed: int | None,
+    ) -> Iterator[tuple[Molecule, str, str]]:
+        if isinstance(molecules, Sequence):
+            eff_workers = _effective_workers(self.workers, len(molecules))
+            if eff_workers <= 1:
+                for mol_idx, molecule in enumerate(molecules):
+                    mol_rng = random.Random(molecule_rng_seed(seed, mol_idx))
+                    read, qual = apply_errors(molecule.seq, models[molecule.strand], mol_rng)
+                    yield molecule, read, qual
+                return
+            chunk_size = max(64, min(256, len(molecules) // (eff_workers * 4)))
+            yield from _iter_parallel_applied(molecules, models, seed, eff_workers, chunk_size)
+            return
+
+        eff_workers = _effective_workers(self.workers, None)
+        if eff_workers <= 1:
+            for mol_idx, molecule in enumerate(molecules):
+                mol_rng = random.Random(molecule_rng_seed(seed, mol_idx))
+                read, qual = apply_errors(molecule.seq, models[molecule.strand], mol_rng)
+                yield molecule, read, qual
+            return
+
+        it = iter(molecules)
+        head = list(itertools.islice(it, _PARALLEL_MIN_BATCH))
+        if len(head) < _PARALLEL_MIN_BATCH:
+            for mol_idx, molecule in enumerate(head):
+                mol_rng = random.Random(molecule_rng_seed(seed, mol_idx))
+                read, qual = apply_errors(molecule.seq, models[molecule.strand], mol_rng)
+                yield molecule, read, qual
+            return
+        yield from _iter_parallel_applied(
+            itertools.chain(head, it), models, seed, eff_workers, _PARALLEL_STREAM_CHUNK
+        )
 
     def sequence(
         self, molecules: Sequence[Molecule], work_dir: Path, seed: int | None
     ) -> tuple[list[Path], dict[str, str]]:
-        rng = random.Random(stage_seed(seed, "errors"))
         fastq = work_dir / "empirical.fastq"
         models = {strand: self.model.for_strand(strand) for strand in ("+", "-")}
-        with open(fastq, "w") as handle:
-            for molecule in molecules:
-                read, qual = apply_errors(molecule.seq, models[molecule.strand], rng)
-                handle.write(f"@{template_id(molecule.id)}\n{read}\n+\n{qual}\n")
+        if self.model.rng_mode == "per_base_v1":
+            rng = random.Random(stage_seed(seed, "errors"))
+            with open(fastq, "w") as handle:
+                for molecule in molecules:
+                    read, qual = apply_errors(molecule.seq, models[molecule.strand], rng)
+                    handle.write(f"@{template_id(molecule.id)}\n{read}\n+\n{qual}\n")
+        else:
+            with open(fastq, "w") as handle:
+                for molecule, read, qual in self._iter_applied(molecules, models, seed):
+                    handle.write(f"@{template_id(molecule.id)}\n{read}\n+\n{qual}\n")
         names = {template_id(m.id): template_id(m.id) for m in molecules}
         return [fastq], names
 
@@ -206,25 +400,75 @@ class EmpiricalSequencer:
         seed: int | None,
     ) -> int:
         """Stream molecules directly to final relabelled FASTQ and gzipped truth TSV."""
-        rng = random.Random(stage_seed(seed, "errors"))
         models = {strand: self.model.for_strand(strand) for strand in ("+", "-")}
         out_fastq.parent.mkdir(parents=True, exist_ok=True)
         truth_tsv.parent.mkdir(parents=True, exist_ok=True)
         count = 0
-        with open(out_fastq, "w") as fq_out, gzip.open(truth_tsv, "wt") as truth_out:
-            truth_out.write("\t".join(TRUTH_COLUMNS) + "\n")
-            for molecule in molecules:
-                read, qual = apply_errors(molecule.seq, models[molecule.strand], rng)
-                read_id = format_read_id(base, molecule)
-                fq_out.write(f"@{read_id}\n{read}\n+\n{qual}\n")
-                truth_out.write(format_truth_line(read_id, molecule))
-                count += 1
+        if self.model.rng_mode == "per_base_v1":
+            with open(out_fastq, "w") as fq_out, gzip.open(truth_tsv, "wt") as truth_out:
+                truth_out.write("\t".join(TRUTH_COLUMNS) + "\n")
+                rng = random.Random(stage_seed(seed, "errors"))
+                for molecule in molecules:
+                    read, qual = apply_errors(molecule.seq, models[molecule.strand], rng)
+                    read_id = format_read_id(base, molecule)
+                    fq_out.write(f"@{read_id}\n{read}\n+\n{qual}\n")
+                    truth_out.write(format_truth_line(read_id, molecule))
+                    count += 1
+        else:
+            with (
+                open(out_fastq, "w") as fq_out,
+                gzip.open(truth_tsv, "wt", compresslevel=1) as truth_out,
+            ):
+                truth_out.write("\t".join(TRUTH_COLUMNS) + "\n")
+                for molecule, read, qual in self._iter_applied(molecules, models, seed):
+                    read_id = format_read_id(base, molecule)
+                    fq_out.write(f"@{read_id}\n{read}\n+\n{qual}\n")
+                    truth_out.write(format_truth_line(read_id, molecule))
+                    count += 1
         return count
+
+
+def _resolve_workers(config: Mapping[str, Any], pbsim: PbsimRun, platform: str) -> int:
+    cpu_cap = os.cpu_count() or 1
+    sim = str((config.get("read_simulation") or {}).get("simulator", "")).lower()
+    if sim == "amplicon" or (not sim and platform == "pacbio"):
+        primary_sections: tuple[str, ...] = ("pacbio_params",)
+    elif sim == "ont-fragments":
+        primary_sections = ("ont_fragment_params", "ont_amplicon_params")
+    else:
+        primary_sections = ("ont_amplicon_params",)
+    sections: list[Mapping[str, Any]] = [
+        *(
+            section
+            for name in primary_sections
+            if isinstance((section := config.get(name)), Mapping)
+        ),
+        *(
+            section
+            for name in ("read_simulation", "tools")
+            if isinstance((section := config.get(name)), Mapping)
+        ),
+        config,
+    ]
+    for section in sections:
+        for key in ("workers", "threads"):
+            raw = section.get(key)
+            if raw is not None:
+                if (
+                    isinstance(raw, bool)
+                    or not isinstance(raw, int | float)
+                    or not math.isfinite(raw)
+                    or int(raw) < 1
+                ):
+                    raise ValueError(f"{key} must be an integer >= 1, got {raw!r}")
+                return min(int(raw), cpu_cap)
+    return min(max(1, int(pbsim.threads)), cpu_cap)
 
 
 def sequencer_for(config: Mapping[str, Any], pbsim: PbsimRun) -> Sequencer:
     """Empirical channel when the active read profile defines ``errors``, else pbsim3."""
     profile = active_read_profile(config)
     if profile is not None and profile.errors is not None:
-        return EmpiricalSequencer(profile.errors)
+        workers = _resolve_workers(config, pbsim, profile.platform)
+        return EmpiricalSequencer(profile.errors, workers=workers)
     return pbsim

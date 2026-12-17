@@ -24,8 +24,9 @@ import functools
 import hashlib
 import json
 import logging
+import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -47,6 +48,17 @@ _AMPLICON_ONLY_RATES = (
     "concatemer_rate",
     "offtarget_frac",
     "unit_stutter_rate",
+    "pcr_slip_rate_per_cycle",
+)
+_PCR_STUTTER_MODES = ("independent", "cycle_branching")
+_PCR_BRANCHING_KEYS = frozenset(
+    {
+        "pcr_stutter_mode",
+        "pcr_cycles",
+        "pcr_cycle_efficiency",
+        "pcr_initial_templates",
+        "pcr_slip_rate_per_cycle",
+    }
 )
 _T = TypeVar("_T")
 _KEYS = {
@@ -117,6 +129,37 @@ def _validate_overrides(overrides: Mapping[str, Any]) -> None:
         )
 
 
+def _validate_molecule_pcr_branching(raw_molecules: object) -> dict[str, Any]:
+    if not isinstance(raw_molecules, Mapping):
+        raise TypeError("molecules section must be a JSON object")
+    molecules_cfg = dict(raw_molecules)
+    if "pcr_stutter_mode" in molecules_cfg:
+        mode = molecules_cfg["pcr_stutter_mode"]
+        if not isinstance(mode, str) or mode not in _PCR_STUTTER_MODES:
+            raise ValueError(f"pcr_stutter_mode must be one of {_PCR_STUTTER_MODES}, got {mode!r}")
+    for int_key in ("pcr_cycles", "pcr_initial_templates"):
+        if int_key in molecules_cfg:
+            val = molecules_cfg[int_key]
+            if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+                raise ValueError(f"{int_key} must be an integer >= 1, got {val!r}")
+    for rate_key in ("pcr_cycle_efficiency", "pcr_slip_rate_per_cycle"):
+        if rate_key in molecules_cfg:
+            val = molecules_cfg[rate_key]
+            if (
+                isinstance(val, bool)
+                or not isinstance(val, (int, float))
+                or not math.isfinite(val)
+                or not 0.0 <= float(val) <= 1.0
+            ):
+                raise ValueError(f"{rate_key} must be a finite float in [0, 1], got {val!r}")
+    known_mol_fields = {f.name for f in fields(MoleculeModel)} | {"stutter_fallback"}
+    return {
+        k: v
+        for k, v in molecules_cfg.items()
+        if k not in _PCR_BRANCHING_KEYS or k in known_mol_fields
+    }
+
+
 def load_read_profile(ref: str) -> ReadProfile:
     """Load and validate a built-in profile name or a profile JSON path."""
     path = _resolve(ref)
@@ -131,6 +174,9 @@ def load_read_profile(ref: str) -> ReadProfile:
         raise ValueError(f"read profile platform must be one of {PLATFORMS}")
     if not isinstance(data.get("name"), str) or not data["name"]:
         raise ValueError(f"read profile {path}: 'name' must be a non-empty string")
+    calibration = data.get("calibration", "generic")
+    if not isinstance(calibration, str) or not calibration:
+        raise ValueError(f"read profile {path}: 'calibration' must be a non-empty string")
     overrides = data.get("config_overrides", {})
     _validate_overrides(overrides)
 
@@ -142,14 +188,19 @@ def load_read_profile(ref: str) -> ReadProfile:
 
     fragments = data.get("fragments")
     errors = data.get("errors")
-    molecules = part("molecules", lambda: MoleculeModel.from_dict(data.get("molecules", {})))
+    molecules = part(
+        "molecules",
+        lambda: MoleculeModel.from_dict(
+            _validate_molecule_pcr_branching(data.get("molecules", {}))
+        ),
+    )
     error_model = part("errors", lambda: EmpiricalErrorModel.from_dict(errors)) if errors else None
     if error_model is not None:
         _check_protected_runs_are_stuttered(path, molecules, error_model)
     return ReadProfile(
         name=data["name"],
         platform=data["platform"],
-        calibration=str(data.get("calibration", "generic")),
+        calibration=calibration,
         description=str(data.get("description", "")),
         provenance=data.get("provenance", {}),
         config_overrides=overrides,
@@ -275,7 +326,7 @@ def resolve_read_model(
             f"Read profile '{profile.name}' is for platform '{profile.platform}', not '{platform}'."
         )
     if simulator == "ont-fragments":
-        ignored = [r for r in _AMPLICON_ONLY_RATES if getattr(profile.molecules, r)]
+        ignored = [r for r in _AMPLICON_ONLY_RATES if getattr(profile.molecules, r, 0)]
         if ignored:
             raise ValueError(
                 f"Read profile '{profile.name}' sets amplicon-only molecule rates "
