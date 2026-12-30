@@ -237,6 +237,14 @@ CONFIG_SCHEMA: dict[str, Any] = {
                 "additionalProperties": {"type": "number", "exclusiveMinimum": 0},
             },
         },
+        "probabilities_extended": {
+            "type": "object",
+            "additionalProperties": {
+                "type": "object",
+                "additionalProperties": {"type": "number", "exclusiveMinimum": 0},
+            },
+        },
+        "use_extended_probabilities": {"type": "boolean"},
         "length_model": {
             "type": "object",
             "properties": {
@@ -603,15 +611,51 @@ CONFIG_SCHEMA: dict[str, Any] = {
 
 def _check_transition_targets(config: dict[str, Any]) -> None:
     """Raise ValidationError if a transition targets neither a known repeat nor END."""
-    if "repeats" in config and "probabilities" in config:
-        valid_targets = set(config["repeats"]) | {"END"}
-        for source, targets in config["probabilities"].items():
+    if "repeats" not in config:
+        return
+    valid_targets = set(config["repeats"]) | {"END"}
+    for key in ("probabilities", "probabilities_extended"):
+        table = config.get(key)
+        if not isinstance(table, dict):
+            continue
+        for source, targets in table.items():
             unknown = set(targets) - valid_targets
             if unknown:
                 raise ValidationError(
-                    f"Transitions from '{source}' target unknown repeats: "
+                    f"Transitions in '{key}' from '{source}' target unknown repeats: "
                     f"{', '.join(sorted(unknown))}"
                 )
+
+
+def resolve_probabilities(
+    config: dict[str, Any], *, extended: bool | None = None
+) -> dict[str, dict[str, float]]:
+    """Return the active repeat transition probability matrix.
+
+    Uses ``config["probabilities"]`` by default so historical seeded outputs remain
+    identical. Selects ``config["probabilities_extended"]`` when ``extended=True``
+    or when ``extended is None`` and ``config.get("use_extended_probabilities")``
+    is True.
+    """
+    use_ext = (
+        bool(config.get("use_extended_probabilities", False)) if extended is None else extended
+    )
+    if use_ext:
+        ext = config.get("probabilities_extended")
+        if not ext:
+            raise ConfigurationError(
+                "Extended probabilities requested, but 'probabilities_extended' is missing or empty."
+            )
+        return dict(ext)
+    return dict(config["probabilities"])
+
+
+def with_extended_probabilities(config: dict[str, Any], *, enabled: bool = True) -> dict[str, Any]:
+    """Return a shallow copy of ``config`` with ``probabilities_extended`` active if enabled."""
+    if not enabled:
+        return config
+    ext = resolve_probabilities(config, extended=True)
+    return {**config, "probabilities": ext, "use_extended_probabilities": True}
 
 
 def load_config(config_path: str) -> dict[str, Any]:
@@ -692,6 +736,14 @@ def load_config(config_path: str) -> dict[str, Any]:
 
         _check_transition_targets(config)
 
+        if config.get("use_extended_probabilities") is True and not config.get(
+            "probabilities_extended"
+        ):
+            raise ValidationError(
+                "Config sets 'use_extended_probabilities': true, "
+                "but 'probabilities_extended' is missing or empty."
+            )
+
         # Extra validation for allowed_repeats in mutations
         if "repeats" in config and "mutations" in config:
             repeat_keys = set(config["repeats"].keys())
@@ -713,6 +765,9 @@ def load_config(config_path: str) -> dict[str, Any]:
 
     # Resolve relative paths relative to config file directory
     _resolve_config_paths(config, Path(config_path).resolve().parent)
+
+    if config.get("use_extended_probabilities") is True:
+        config["probabilities"] = config["probabilities_extended"]
 
     return config  # type: ignore[no-any-return]
 
@@ -797,6 +852,8 @@ def validate_simulation_config(config: dict[str, Any]) -> None:
         "repeats",
         "constants",
         "probabilities",
+        "probabilities_extended",
+        "use_extended_probabilities",
         "length_model",
         "mutations",
     ]
@@ -814,6 +871,13 @@ def validate_simulation_config(config: dict[str, Any]) -> None:
         _check_transition_targets(config)
     except ValidationError as e:
         raise ConfigurationError(f"Invalid configuration: {e.message}") from e
+    if config.get("use_extended_probabilities") is True and not config.get(
+        "probabilities_extended"
+    ):
+        raise ConfigurationError(
+            "Invalid configuration: 'use_extended_probabilities' is true, "
+            "but 'probabilities_extended' is missing or empty."
+        )
 
 
 # Known path fields organized by config section

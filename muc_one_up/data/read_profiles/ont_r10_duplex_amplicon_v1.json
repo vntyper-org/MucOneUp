@@ -1,0 +1,199 @@
+{
+  "schema_version": 1,
+  "name": "ont_r10_duplex_amplicon_v1",
+  "platform": "ont",
+  "calibration": "literature_parametric",
+  "description": "ONT R10.4.1 Duplex MUC1 PCR amplicons (~Q30, ~1.5% C7 deletion rate, literature parametric model): strand mix, cycle-branching whole-unit PCR stutter, pure-Python empirical error channel (skip_blake2b_v2)",
+  "provenance": {
+    "source": "Parametric literature model for Oxford Nanopore R10.4.1 Kit 14 Duplex Q30 basecalling (~99.9% / Q30 modal accuracy, ~1.5% 7-bp homopolymer deletion rate) paired with PRJEB92208 MUC1 PCR amplicon library composition. No reads or sequences are included.",
+    "derived_by": "Literature parametric calibration for ONT R10.4.1 Duplex MUC1 PCR amplicons using pure-Python EmpiricalErrorModel (rng_mode='skip_blake2b_v2') and Galton-Watson cycle-branching whole-unit PCR stutter.",
+    "targets": {
+      "target_q_score": 30,
+      "c7_deletion_rate_target": 0.015,
+      "c7_deletion_rate_configured": {
+        "+": 0.016,
+        "-": 0.014
+      }
+    }
+  },
+  "config_overrides": {
+    "amplicon_params": {
+      "pcr_bias": {
+        "preset": "madritsch2025_r10"
+      }
+    }
+  },
+  "molecules": {
+    "forward_frac": 0.5,
+    "smear_rate": 0.225,
+    "smear_junction_beta": [
+      1.2,
+      5.0
+    ],
+    "smear_min_keep": 0.08,
+    "chimera_rate": 0.005,
+    "concatemer_rate": 0.008,
+    "offtarget_frac": 0.3,
+    "offtarget_median_bp": 367,
+    "offtarget_sigma": 0.3,
+    "stutter": {
+      "C3|+": {
+        "-1": 0.001,
+        "0": 0.9985,
+        "1": 0.0005
+      },
+      "C3|-": {
+        "-1": 0.0009,
+        "0": 0.9987,
+        "1": 0.0004
+      },
+      "C4|+": {
+        "-2": 0.0002,
+        "-1": 0.002,
+        "0": 0.9968,
+        "1": 0.001
+      },
+      "C4|-": {
+        "-2": 0.0002,
+        "-1": 0.0018,
+        "0": 0.9971,
+        "1": 0.0009
+      },
+      "C5|+": {
+        "-2": 0.0005,
+        "-1": 0.0045,
+        "0": 0.9932,
+        "1": 0.0018
+      },
+      "C5|-": {
+        "-2": 0.0004,
+        "-1": 0.004,
+        "0": 0.994,
+        "1": 0.0016
+      },
+      "C6|+": {
+        "-2": 0.0012,
+        "-1": 0.0085,
+        "0": 0.9875,
+        "1": 0.0028
+      },
+      "C6|-": {
+        "-2": 0.001,
+        "-1": 0.0075,
+        "0": 0.989,
+        "1": 0.0025
+      },
+      "C7|+": {
+        "-2": 0.0025,
+        "-1": 0.0135,
+        "0": 0.98,
+        "1": 0.0035,
+        "2": 0.0005
+      },
+      "C7|-": {
+        "-2": 0.0015,
+        "-1": 0.0125,
+        "0": 0.9825,
+        "1": 0.003,
+        "2": 0.0005
+      },
+      "C8|+": {
+        "-3": 0.0008,
+        "-2": 0.0052,
+        "-1": 0.025,
+        "0": 0.962,
+        "1": 0.006,
+        "2": 0.001
+      },
+      "C8|-": {
+        "-3": 0.0005,
+        "-2": 0.004,
+        "-1": 0.022,
+        "0": 0.967,
+        "1": 0.0055,
+        "2": 0.001
+      },
+      "G3|+": {
+        "-1": 0.0012,
+        "0": 0.998,
+        "1": 0.0008
+      },
+      "G3|-": {
+        "-1": 0.001,
+        "0": 0.9983,
+        "1": 0.0007
+      },
+      "G4|+": {
+        "-2": 0.0002,
+        "-1": 0.0022,
+        "0": 0.9964,
+        "1": 0.0012
+      },
+      "G4|-": {
+        "-2": 0.0002,
+        "-1": 0.002,
+        "0": 0.9967,
+        "1": 0.0011
+      }
+    },
+    "stutter_fallback": {
+      "rule": "log_odds_interpolate",
+      "log_odds_slope_per_base": 0.62,
+      "max_extrapolation_bases": 3,
+      "generic": {
+        "ref_len": 3,
+        "pmf": {
+          "-1": 0.001,
+          "0": 0.9984,
+          "1": 0.0006
+        }
+      }
+    },
+    "unit_stutter_rate": 0.0,
+    "unit_stutter_pmf": {
+      "-2": 0.23117,
+      "-1": 0.76883,
+      "1": 0.0
+    },
+    "chimera_mode": "unit_boundary",
+    "unit_stutter_interior_margin": 1,
+    "unit_stutter_skip_noncanonical": true,
+    "pcr_stutter_mode": "cycle_branching",
+    "pcr_cycles": 25,
+    "pcr_cycle_efficiency": 0.88,
+    "pcr_initial_templates": 20,
+    "pcr_slip_rate_per_cycle": 0.009
+  },
+  "errors": {
+    "rng_mode": "skip_blake2b_v2",
+    "mismatch_rate": 0.0004,
+    "insertion_rate": 0.0003,
+    "deletion_rate": 0.0003,
+    "insertion_len_pmf": {
+      "1": 0.88,
+      "2": 0.09,
+      "3": 0.02,
+      "4": 0.01
+    },
+    "deletion_len_pmf": {
+      "1": 0.86,
+      "2": 0.1,
+      "3": 0.03,
+      "4": 0.01
+    },
+    "read_error_sigma": 0.45,
+    "q_scale": 0.95,
+    "strand_rates": {
+      "+": {
+        "mismatch_rate": 0.00042,
+        "insertion_rate": 0.00031,
+        "deletion_rate": 0.00034
+      },
+      "-": {
+        "mismatch_rate": 0.00038,
+        "insertion_rate": 0.00029,
+        "deletion_rate": 0.00026
+      }
+    }
+  }
+}

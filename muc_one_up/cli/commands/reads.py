@@ -186,6 +186,8 @@ def _apply_pacbio_params(
     pass_num: int | None = None,
     min_passes: int | None = None,
     min_rq: float | None = None,
+    *,
+    allow_empirical_profile: bool = True,
 ) -> None:
     """Apply PacBio CLI overrides and validate required params.
 
@@ -215,9 +217,19 @@ def _apply_pacbio_params(
 
     _apply_seed(config, params, seed)
 
+    is_empirical_profile = False
+    if allow_empirical_profile and config.get("read_model"):
+        from ...read_simulator.read_profiles import active_read_profile
+
+        try:
+            profile = active_read_profile(config)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        is_empirical_profile = profile is not None and profile.errors is not None
+
     required = ["model_type", "model_file"]
-    missing = [p for p in required if p not in params]
-    if missing:
+    missing = [p for p in required if not params.get(p)]
+    if missing and not is_empirical_profile:
         raise click.ClickException(
             f"Missing required PacBio parameters: {', '.join(missing)}. "
             f"Provide via CLI options or config.json pacbio_params section."
@@ -595,6 +607,7 @@ def pacbio(
         pass_num=pass_num,
         min_passes=min_passes,
         min_rq=min_rq,
+        allow_empirical_profile=False,
     )
     if coverage is not None:
         config["pacbio_params"]["coverage"] = coverage
@@ -713,7 +726,7 @@ def amplicon(
 
       # Realistic R10 ONT amplicons with per-read truth (no alignment)
       muconeup --config X reads amplicon --platform ont sample.fa \\
-        --read-profile ont_r10_sup_amplicon_v1 --no-align --seed 7
+        --read-profile ont_r10_sup_amplicon_v6 --no-align --seed 7
 
       # No PCR bias (equal coverage per allele)
       muconeup --config X reads amplicon sample.fa \\

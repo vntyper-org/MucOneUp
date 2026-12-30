@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "name": "hifi_revio_amplicon_v2",
+  "platform": "pacbio",
+  "calibration": "literature_parametric",
+  "description": "PacBio HiFi Revio MUC1 PCR amplicons (~Q33, <0.5% C7 deletion rate, literature parametric model): pure-Python empirical error channel (skip_blake2b_v2) with Galton-Watson cycle-branching whole-unit PCR stutter; no external pbsim3/ccs required",
+  "provenance": {
+    "source": "Parametric literature model for PacBio Revio HiFi (~Q33, >99.9% base accuracy, <0.5% 7-bp homopolymer error; Wenger et al. 2019 Nat Biotechnol; Hon et al. 2020; PacBio Revio system specifications). No reads or sequences are included.",
+    "derived_by": "Literature parametric calibration for PacBio Revio HiFi MUC1 PCR amplicons using pure-Python EmpiricalErrorModel (rng_mode='skip_blake2b_v2') and Galton-Watson cycle-branching whole-unit PCR stutter.",
+    "targets": {
+      "target_q_score": 33,
+      "c7_deletion_rate_max": 0.005,
+      "c7_deletion_rate_configured": 0.0032
+    }
+  },
+  "config_overrides": {
+    "amplicon_params": {
+      "pcr_bias": {
+        "preset": "default"
+      }
+    }
+  },
+  "molecules": {
+    "forward_frac": 0.5,
+    "smear_rate": 0.04,
+    "smear_junction_beta": [
+      1.5,
+      4.5
+    ],
+    "smear_min_keep": 0.15,
+    "chimera_rate": 0.005,
+    "concatemer_rate": 0.002,
+    "offtarget_frac": 0.02,
+    "offtarget_median_bp": 450,
+    "offtarget_sigma": 0.35,
+    "stutter": {
+      "C3|+": {
+        "-1": 0.0005,
+        "0": 0.9991,
+        "1": 0.0004
+      },
+      "C3|-": {
+        "-1": 0.0005,
+        "0": 0.9991,
+        "1": 0.0004
+      },
+      "C4|+": {
+        "-1": 0.001,
+        "0": 0.9984,
+        "1": 0.0006
+      },
+      "C4|-": {
+        "-1": 0.001,
+        "0": 0.9984,
+        "1": 0.0006
+      },
+      "C5|+": {
+        "-1": 0.0016,
+        "0": 0.9975,
+        "1": 0.0009
+      },
+      "C5|-": {
+        "-1": 0.0016,
+        "0": 0.9975,
+        "1": 0.0009
+      },
+      "C6|+": {
+        "-2": 0.0001,
+        "-1": 0.0022,
+        "0": 0.9964,
+        "1": 0.0013
+      },
+      "C6|-": {
+        "-2": 0.0001,
+        "-1": 0.0022,
+        "0": 0.9964,
+        "1": 0.0013
+      },
+      "C7|+": {
+        "-2": 0.0002,
+        "-1": 0.003,
+        "0": 0.995,
+        "1": 0.0018
+      },
+      "C7|-": {
+        "-2": 0.0002,
+        "-1": 0.003,
+        "0": 0.995,
+        "1": 0.0018
+      },
+      "C8|+": {
+        "-2": 0.0004,
+        "-1": 0.0046,
+        "0": 0.9922,
+        "1": 0.0028
+      },
+      "C8|-": {
+        "-2": 0.0004,
+        "-1": 0.0046,
+        "0": 0.9922,
+        "1": 0.0028
+      },
+      "G3|+": {
+        "-1": 0.0005,
+        "0": 0.9991,
+        "1": 0.0004
+      },
+      "G3|-": {
+        "-1": 0.0005,
+        "0": 0.9991,
+        "1": 0.0004
+      },
+      "G4|+": {
+        "-1": 0.001,
+        "0": 0.9984,
+        "1": 0.0006
+      },
+      "G4|-": {
+        "-1": 0.001,
+        "0": 0.9984,
+        "1": 0.0006
+      }
+    },
+    "stutter_fallback": {
+      "rule": "log_odds_interpolate",
+      "log_odds_slope_per_base": 0.65,
+      "max_extrapolation_bases": 3,
+      "generic": {
+        "ref_len": 3,
+        "pmf": {
+          "-1": 0.0006,
+          "0": 0.999,
+          "1": 0.0004
+        }
+      }
+    },
+    "unit_stutter_rate": 0.0,
+    "unit_stutter_pmf": {
+      "-2": 0.15,
+      "-1": 0.75,
+      "1": 0.1
+    },
+    "chimera_mode": "unit_boundary",
+    "unit_stutter_interior_margin": 1,
+    "unit_stutter_skip_noncanonical": true,
+    "pcr_stutter_mode": "cycle_branching",
+    "pcr_cycles": 22,
+    "pcr_cycle_efficiency": 0.9,
+    "pcr_initial_templates": 25,
+    "pcr_slip_rate_per_cycle": 0.004
+  },
+  "errors": {
+    "rng_mode": "skip_blake2b_v2",
+    "mismatch_rate": 0.00015,
+    "insertion_rate": 0.00018,
+    "deletion_rate": 0.00017,
+    "insertion_len_pmf": {
+      "1": 0.92,
+      "2": 0.06,
+      "3": 0.02
+    },
+    "deletion_len_pmf": {
+      "1": 0.92,
+      "2": 0.06,
+      "3": 0.02
+    },
+    "read_error_sigma": 0.35,
+    "q_scale": 0.95
+  }
+}

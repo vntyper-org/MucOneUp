@@ -329,6 +329,18 @@ jq '.transition_probabilities' observed_probs.json
 # Update config.json with observed probabilities
 ```
 
+### Extended Transition Probabilities (`--extended-probabilities`)
+
+By default, `simulate` uses `config["probabilities"]` so seeded outputs remain identical to canonical runs. To sample rare repeat motifs such as `aH` and `bJ` (used by `insA_pos54` and `insG_pos54`), opt into `config["probabilities_extended"]`:
+
+```bash
+muconeup --config config.json simulate \
+  --extended-probabilities \
+  --out-dir output --out-base extended_sample
+```
+
+You can also enable this by default in `config.json` with `"use_extended_probabilities": true`.
+
 ---
 
 ## Output Options
@@ -502,6 +514,45 @@ muconeup --config config.json simulate \
 - **position:** 0-indexed position in final sequence
 - **ref:** Reference base (validated before application)
 - **alt:** Alternate base
+
+---
+
+### Cis-Phased `rs4072037` Genotype (`--rs4072037-genotype`)
+
+Set the Exon-2 `rs4072037` SNP at `-37 bp` upstream of the VNTR start (`left[-37]`, context `TTAC[G]GGTT`, where `G` corresponds to the `34_aa` isoform and `A` to `43_aa`) in cis across haplotypes 1 and 2:
+
+```bash
+muconeup --config config.json simulate \
+  --rs4072037-genotype G/A \
+  --out-dir output --out-base rs4072037_het
+```
+
+**Behavior:**
+
+- Accepts `G/G`, `G/A`, `A/G`, or `A/A` (case-insensitive; requires at least 2 haplotypes).
+- Haplotype 1 receives the first allele and haplotype 2 receives the second; alleles matching the reference base `G` leave the sequence unchanged while reserving `(hap, pos)` against random SNPs and `--snp-input-file` collisions.
+
+---
+
+### Configurable Flanking SNPs (`--flanking-snps`)
+
+Place arbitrary 5' (`left`) or 3' (`right`) Exon-2 flanking SNPs relative to the VNTR boundaries using `hap:side:pos:base` (repeatable or comma-separated):
+
+```bash
+muconeup --config config.json simulate \
+  --rs4072037-genotype G/A \
+  --flanking-snps "2:right:15:T" \
+  --out-dir output --out-base flanked
+```
+
+**Coordinate rules:**
+
+- **hap:** 1-based haplotype index (`>= 1`).
+- **side:** `left` (5' flank) or `right` (3' flank).
+- **pos:** On `left`, negative values count upstream from VNTR start (e.g., `-37` resolves to `left[-37]`) and non-negative values index 0-based from the start of `left`. On `right`, non-negative values index 0-based downstream from VNTR end (e.g., `15` resolves to `right[15]`).
+- **base:** Target nucleotide (`A`, `C`, `G`, or `T`).
+
+Conflicting bases at the same `(haplotype, position)`—including conflicts with `--rs4072037-genotype` or `--snp-input-file`—are rejected with an error. Right-flank coordinates are tracked automatically across VNTR indels in single and dual mutation modes.
 
 ---
 
@@ -771,32 +822,36 @@ VNTR Length:
   --fixed-lengths INT|RANGE    Fixed repeat count (e.g., 60 or 40-80)
   --simulate-series INT        Step size for a series over --fixed-lengths ranges
 
-Mutations:
-  --mutation-name TEXT         Mutation name (or "normal,name" for dual)
-  --mutation-targets TEXT      Target as "hap,pos"; repeat the flag for more
-                               (e.g., --mutation-targets 1,25 --mutation-targets 2,30)
+Mutations & Transitions:
+  --mutation-name TEXT               Mutation name (or "normal,name" for dual)
+  --mutation-targets TEXT            Target as "hap,pos"; repeat the flag for more
+                                     (e.g., --mutation-targets 1,25 --mutation-targets 2,30)
+  --extended-probabilities           Use config["probabilities_extended"] (e.g., rare aH/bJ)
 
 SNPs:
-  --random-snps                Generate random SNPs
-  --random-snp-density FLOAT   SNPs per 1000 bp (required with --random-snps)
-  --snp-input-file PATH        TSV file with SNPs
+  --random-snps                      Generate random SNPs
+  --random-snp-density FLOAT         SNPs per 1000 bp (required with --random-snps)
+  --snp-input-file PATH              TSV file with SNPs
+  --rs4072037-genotype [G/G|G/A|A/G|A/A]
+                                     Cis-phased rs4072037 genotype at left[-37]
+  --flanking-snps TEXT               Flanking SNP as "hap:side:pos:base" (repeatable/CSV)
 
 Structure:
-  --input-structure PATH       Input structure file
-  --output-structure           Output structure file
+  --input-structure PATH             Input structure file
+  --output-structure                 Output structure file
 
 Assembly:
-  --reference-assembly TEXT    hg19 or hg38 (default: hg38)
+  --reference-assembly TEXT          hg19 or hg38 (default: hg38)
 
 Output:
-  --out-dir PATH               Output directory (default: .)
+  --out-dir PATH                     Output directory (default: .)
 
 Reproducibility:
-  --seed INT                   Random seed for reproducibility
+  --seed INT                         Random seed for reproducibility
 
 Logging:
-  --log-level LEVEL            DEBUG|INFO|WARNING|ERROR|CRITICAL|NONE
-  --verbose, -v                Enable verbose output
+  --log-level LEVEL                  DEBUG|INFO|WARNING|ERROR|CRITICAL|NONE
+  --verbose, -v                      Enable verbose output
 ```
 
 ---

@@ -278,3 +278,62 @@ class TestIntegrateSNPsUnified:
         )
 
         assert modified_results[0]._repeat_lengths == [6, 8, 6]
+
+    def test_snp_file_colliding_with_flanking_or_rs4072037_raises_validation_error(
+        self, tmp_path: Path, minimal_config: dict
+    ):
+        """TSV SNPs colliding with --flanking-snps or --rs4072037-genotype (even G/G) raise ValidationError."""
+        cfg = {
+            **minimal_config,
+            "constants": {
+                "hg38": {
+                    "left": "A" * 13 + "G" + "C" * 36,  # length 50, index 13 (-37) is 'G'
+                    "right": "T" * 50,
+                }
+            },
+        }
+        left = cfg["constants"]["hg38"]["left"]
+        right = cfg["constants"]["hg38"]["right"]
+        vntr = "ACGT" * 10
+        pos_37 = len(left) - 37  # 13
+        hap1 = _hr(left + vntr + right, ["1"])
+        hap2 = _hr(left + vntr + right, ["2"])
+
+        # 1. Collision with --flanking-snps
+        snp_flank_collision = tmp_path / "flank_col.tsv"
+        snp_flank_collision.write_text(f"1\t{pos_37}\tG\tT\n")
+        args = Mock()
+        args.snp_input_file = str(snp_flank_collision)
+        args.random_snps = False
+        args.rs4072037_genotype = None
+        args.flanking_snps = ["1:left:-37:A"]
+
+        with pytest.raises(ValidationError, match="collide"):
+            integrate_snps_unified(
+                args=args, config=cfg, results=[hap1, hap2], skip_reference_check=False
+            )
+
+        # 2. Collision with --rs4072037-genotype G/G (reserved even for ref allele)
+        args.rs4072037_genotype = "G/G"
+        args.flanking_snps = None
+        with pytest.raises(ValidationError, match="collide"):
+            integrate_snps_unified(
+                args=args, config=cfg, results=[hap1, hap2], skip_reference_check=False
+            )
+
+        # 3. Non-colliding TSV SNP + --rs4072037-genotype G/A + --flanking-snps both apply
+        snp_ok = tmp_path / "ok.tsv"
+        snp_ok.write_text("1\t0\tA\tT\n")
+        args.snp_input_file = str(snp_ok)
+        args.rs4072037_genotype = "G/A"
+        args.flanking_snps = ["2:right:5:C"]
+
+        mod_results, applied = integrate_snps_unified(
+            args=args, config=cfg, results=[hap1, hap2], skip_reference_check=False
+        )
+        assert mod_results[0].sequence[0] == "T"
+        assert mod_results[0].sequence[pos_37] == "G"
+        assert mod_results[1].sequence[pos_37] == "A"
+        assert mod_results[1].sequence[len(left) + len(vntr) + 5] == "C"
+        assert len(applied[0]) == 1
+        assert len(applied[1]) == 2

@@ -27,6 +27,8 @@ MucOneUp requires a JSON configuration file specifying:
   "repeats": { ... },
   "constants": { ... },
   "probabilities": { ... },
+  "probabilities_extended": { ... },
+  "use_extended_probabilities": false,
   "length_model": { ... },
   "mutations": { ... },
   "tools": { ... },
@@ -212,6 +214,28 @@ jq '.transition_probabilities' observed_probs.json
   }
 }
 ```
+
+### Extended Probabilities (`probabilities_extended` & `use_extended_probabilities`)
+
+MucOneUp also supports an optional `probabilities_extended` transition matrix and a boolean `use_extended_probabilities` toggle (default `false`):
+
+```json
+{
+  "use_extended_probabilities": false,
+  "probabilities_extended": {
+    "X": {"X": 0.74, "A": 0.10, "aH": 0.005, "bJ": 0.005, "...": "..."},
+    "aH": {"B": 1.0},
+    "bJ": {"X": 1.0}
+  }
+}
+```
+
+| Field | Type | Description | Default |
+|-------|------|-------------|---------|
+| `probabilities_extended` | object | Optional transition matrix with the same schema as `probabilities` (weights `> 0`, targets in `repeats` or `"END"`). In the shipped `config.json`, adds transitions for rare motifs `aH` and `bJ` | omitted |
+| `use_extended_probabilities` | boolean | When `true`, `load_config` and `validate_simulation_config` activate `probabilities_extended` as the active matrix (requires `probabilities_extended` to be present and non-empty). Leaves canonical `probabilities` unchanged when `false` | `false` |
+
+You can also opt in per invocation with `muconeup simulate --extended-probabilities` without changing `config.json`.
 
 ---
 
@@ -847,9 +871,10 @@ MucOneUp validates configuration on load:
 
 **Checked:**
 
-- All repeat symbols referenced in probabilities exist in repeats
+- All repeat symbols referenced in `probabilities` and `probabilities_extended` exist in `repeats` (or `"END"`)
+- If `use_extended_probabilities` is `true`, `probabilities_extended` is present and non-empty
 - Terminal block symbols (6/6p, 7, 8, 9) defined
-- Probability values are valid (0.0 to 1.0)
+- Probability values are valid (positive weights)
 - Length model parameters are positive integers
 - Mutation sequences contain valid DNA (ACGT)
 - Tool paths exist (if specified)

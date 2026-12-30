@@ -96,6 +96,15 @@ from ..orchestration import run_single_simulation_iteration
         "(optional '<hap>:' prefix, e.g. '2:10,20,30'). Requires --mutation-name."
     ),
 )
+@click.option(
+    "--extended-probabilities",
+    is_flag=True,
+    default=False,
+    help=(
+        "Opt in to config['probabilities_extended'] (including rare repeats aH/bJ) "
+        "instead of canonical config['probabilities']."
+    ),
+)
 # SNP Options
 @click.option(
     "--snp-input-file",
@@ -130,6 +139,24 @@ from ..orchestration import run_single_simulation_iteration
     default="all",
     show_default=True,
     help="Haplotypes for random SNPs.",
+)
+@click.option(
+    "--rs4072037-genotype",
+    type=click.Choice(["G/G", "G/A", "A/G", "A/A"], case_sensitive=False),
+    default=None,
+    help=(
+        "Cis-phased rs4072037 genotype at -37 bp upstream of VNTR start (left[-37]): "
+        "G (34_aa ref) or A (43_aa alt), applied to haplotype 1 / haplotype 2."
+    ),
+)
+@click.option(
+    "--flanking-snps",
+    multiple=True,
+    type=str,
+    help=(
+        "Configurable 5'/3' Exon-2 flanking SNPs in 'hap:side:pos:base' format "
+        "(e.g. '1:left:-37:A' or '2:right:15:T'; repeatable or comma-separated)."
+    ),
 )
 @click.option(
     "--track-read-source",
@@ -167,6 +194,32 @@ def simulate(ctx, **kwargs):
 
     # Delegate to existing orchestration (SOLID - Dependency Inversion)
     config, out_dir, out_base = setup_configuration(args)
+
+    from ...config import with_extended_probabilities
+
+    use_extended = bool(args.extended_probabilities or config.get("use_extended_probabilities"))
+    config = with_extended_probabilities(config, enabled=use_extended)
+
+    if args.rs4072037_genotype is not None:
+        from ...exceptions import ValidationError
+        from ...snp_integrator import parse_rs4072037_genotype
+
+        try:
+            parse_rs4072037_genotype(args.rs4072037_genotype)
+        except ValueError as e:
+            raise ValidationError(str(e)) from e
+        if not args.input_structure and args.num_haplotypes < 2:
+            raise ValidationError("--rs4072037-genotype requires at least 2 haplotypes (diploid)")
+
+    if args.flanking_snps:
+        from ...exceptions import ValidationError
+        from ...snp_integrator import parse_flanking_snps
+
+        try:
+            parse_flanking_snps(args.flanking_snps)
+        except ValueError as e:
+            raise ValidationError(str(e)) from e
+
     rng = random.Random(args.seed) if args.seed is not None else None
     simulation_configs, predefined_chains, structure_mutation_info = determine_simulation_mode(
         args, config, rng=rng

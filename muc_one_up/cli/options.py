@@ -39,6 +39,9 @@ class SimulationOptions:
     mutation_targets: list[str] | None = None
     sweep_mutation_positions: str | None = None
 
+    # Extended probability catalog
+    extended_probabilities: bool = False
+
     # SNP config
     snp_input_file: str | None = None
     random_snps: bool = False
@@ -46,6 +49,8 @@ class SimulationOptions:
     random_snp_output_file: str | None = None
     random_snp_region: str = "constants_only"
     random_snp_haplotypes: str = "all"
+    rs4072037_genotype: str | None = None
+    flanking_snps: list[str] | None = None
 
     # Pipeline flags
     track_read_source: bool = False
@@ -58,6 +63,7 @@ class SimulationOptions:
         """
         fixed = list(kwargs["fixed_lengths"]) if kwargs["fixed_lengths"] else None
         targets = list(kwargs["mutation_targets"]) if kwargs["mutation_targets"] else None
+        flanking = list(kwargs["flanking_snps"]) if kwargs.get("flanking_snps") else None
 
         return cls(
             config=config_path,
@@ -73,12 +79,15 @@ class SimulationOptions:
             mutation_name=kwargs["mutation_name"],
             mutation_targets=targets,
             sweep_mutation_positions=kwargs.get("sweep_mutation_positions"),
+            extended_probabilities=bool(kwargs.get("extended_probabilities", False)),
             snp_input_file=kwargs["snp_input_file"],
             random_snps=kwargs["random_snps"],
             random_snp_density=kwargs["random_snp_density"],
             random_snp_output_file=kwargs["random_snp_output_file"],
             random_snp_region=kwargs["random_snp_region"],
             random_snp_haplotypes=kwargs["random_snp_haplotypes"],
+            rs4072037_genotype=kwargs.get("rs4072037_genotype"),
+            flanking_snps=flanking,
             track_read_source=kwargs.get("track_read_source", False),
         )
 

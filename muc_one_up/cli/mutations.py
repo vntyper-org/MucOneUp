@@ -8,7 +8,7 @@ import logging
 import random as _random_module
 
 from ..exceptions import MutationError, ValidationError
-from ..mutate import apply_mutations
+from ..mutate import apply_mutations, select_interior_conversion_positions
 from ..type_defs import HaplotypeResult, MutationTarget, RepeatUnit
 
 
@@ -53,6 +53,11 @@ def find_random_mutation_target(
     """
     Find random valid targets for mutation.
 
+    Falls back deterministically to interior non-conserved positions (2 .. N-1,
+    skipping conserved 1..5 / 6..9 anchors) when no repeat matches
+    ``allowed_repeats``, provided ``strict_mode`` is False and at least one
+    allowed target motif exists in ``config["repeats"]``.
+
     Args:
         results: List of HaplotypeResult objects
         config: Configuration dictionary
@@ -62,7 +67,8 @@ def find_random_mutation_target(
         List with single MutationTarget
 
     Raises:
-        MutationError: If mutation not found or no valid targets exist
+        MutationError: If mutation not found, strict_mode forbids conversion,
+            or no valid targets exist
     """
     if "mutations" not in config or mutation_name not in config["mutations"]:
         raise MutationError(
@@ -78,6 +84,30 @@ def find_random_mutation_target(
         for rep_idx, unit in enumerate(hr.chain, start=1):
             if unit.symbol in allowed_repeats:
                 possible_targets.append(MutationTarget(hap_idx, rep_idx))
+
+    if not possible_targets:
+        strict_mode = bool(mut_def.get("strict_mode", False))
+        if strict_mode:
+            raise MutationError(
+                f"No repeats match 'allowed_repeats' for '{mutation_name}' "
+                f"and strict_mode=True forbids motif conversion. "
+                f"Allowed repeats: {mut_def['allowed_repeats']}"
+            )
+        repeats_dict = config.get("repeats") or {}
+        if allowed_repeats & set(repeats_dict.keys()):
+            possible_targets = [
+                MutationTarget(hap_idx, rep_idx)
+                for hap_idx, hr in enumerate(results, start=1)
+                for rep_idx in select_interior_conversion_positions(hr.chain)
+            ]
+            if possible_targets:
+                logging.warning(
+                    "No repeats match allowed_repeats %s for '%s'; selecting from %d "
+                    "interior non-conserved positions for permissive motif conversion.",
+                    mut_def["allowed_repeats"],
+                    mutation_name,
+                    len(possible_targets),
+                )
 
     if not possible_targets:
         raise MutationError(
@@ -132,15 +162,36 @@ def resolve_sweep_mutation_positions(
 
     chain = results[hap_idx - 1].chain
     total_units = len(chain)
-    allowed_repeats = set(config["mutations"][mutation_name]["allowed_repeats"])
+    mut_def = config["mutations"][mutation_name]
+    allowed_repeats = set(mut_def["allowed_repeats"])
     valid_pos = [idx for idx, unit in enumerate(chain, start=1) if unit.symbol in allowed_repeats]
 
     body_lower = body.lower()
     if body_lower == "auto" or body_lower.startswith("auto:"):
         if not valid_pos:
+            strict_mode = bool(mut_def.get("strict_mode", False))
+            if strict_mode:
+                raise MutationError(
+                    f"No repeats on haplotype {hap_idx} match 'allowed_repeats' for "
+                    f"'{mutation_name}' and strict_mode=True forbids motif conversion: "
+                    f"{mut_def['allowed_repeats']}"
+                )
+            repeats_dict = config.get("repeats") or {}
+            if allowed_repeats & set(repeats_dict.keys()):
+                valid_pos = select_interior_conversion_positions(chain)
+                if valid_pos:
+                    logging.warning(
+                        "No repeats on haplotype %d match allowed_repeats %s for '%s'; "
+                        "using %d interior non-conserved positions for permissive motif conversion.",
+                        hap_idx,
+                        mut_def["allowed_repeats"],
+                        mutation_name,
+                        len(valid_pos),
+                    )
+        if not valid_pos:
             raise MutationError(
                 f"No repeats on haplotype {hap_idx} match 'allowed_repeats' for "
-                f"'{mutation_name}': {config['mutations'][mutation_name]['allowed_repeats']}"
+                f"'{mutation_name}': {mut_def['allowed_repeats']}"
             )
         # Exploratory 780 aa boundary (39 * 20 aa downstream repeats, Ouahmane et al. 2026)
         boundary_pos = max(1, total_units - 39)

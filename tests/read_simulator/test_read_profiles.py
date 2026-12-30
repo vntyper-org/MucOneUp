@@ -442,3 +442,105 @@ def test_v5_and_genomic_v3_end_to_end_with_mosaic_weights(tmp_path: Path) -> Non
         frows = [line.rstrip("\n").split("\t") for line in fh][1:]
     assert len(frows) == 120
     assert {r[1] for r in frows} == {"1", "2", "3"}
+
+
+def test_builtin_profiles_include_wave1_pcr_profiles() -> None:
+    builtins = set(list_builtin_profiles())
+    assert {
+        "ont_r10_sup_amplicon_v6",
+        "hifi_revio_amplicon_v2",
+        "ont_r10_duplex_amplicon_v1",
+    } <= builtins
+
+
+@pytest.mark.parametrize(
+    ("name", "expected_platform", "expected_calibration", "max_total_rate"),
+    [
+        ("ont_r10_sup_amplicon_v6", "ont", "measured", 0.025),
+        ("hifi_revio_amplicon_v2", "pacbio", "literature_parametric", 0.001),
+        ("ont_r10_duplex_amplicon_v1", "ont", "literature_parametric", 0.002),
+    ],
+)
+def test_wave1_pcr_profiles_validate_contract(
+    tmp_path: Path,
+    name: str,
+    expected_platform: str,
+    expected_calibration: str,
+    max_total_rate: float,
+) -> None:
+    from muc_one_up.read_simulator.read_profiles import BUILTIN_DIR
+
+    raw = json.loads((BUILTIN_DIR / f"{name}.json").read_text())
+    assert raw["schema_version"] == 1
+    assert raw["name"] == name
+    assert raw["platform"] == expected_platform
+    assert raw["calibration"] == expected_calibration
+    assert raw["errors"]["rng_mode"] == "skip_blake2b_v2"
+    assert raw["molecules"]["pcr_stutter_mode"] == "cycle_branching"
+    assert raw["molecules"]["pcr_cycles"] >= 1
+    assert 0.0 < raw["molecules"]["pcr_cycle_efficiency"] <= 1.0
+    assert raw["molecules"]["pcr_initial_templates"] >= 1
+    assert 0.0 < raw["molecules"]["pcr_slip_rate_per_cycle"] <= 1.0
+
+    profile = load_read_profile(name)
+    assert profile.molecules.stutter is not None
+    assert profile.molecules.stutter.fallback is not None
+    assert profile.molecules.pcr_stutter_mode == "cycle_branching"
+    assert profile.errors is not None
+    assert profile.errors.rng_mode == "skip_blake2b_v2"
+    assert profile.errors.total_rate <= max_total_rate
+
+    repo_cfg = json.loads((Path(__file__).resolve().parents[2] / "config.json").read_text())
+    merged = apply_read_profile(repo_cfg, profile)
+    assert merged["read_model"]["name"] == name
+
+
+def test_wave1_profile_biological_targets_and_simulation() -> None:
+    import random
+
+    from muc_one_up.read_simulator.molecules import (
+        MoleculeModel,
+        SourceInterval,
+        build_amplicon_molecules,
+    )
+    from muc_one_up.read_simulator.read_profiles import BUILTIN_DIR
+
+    v5 = load_read_profile("ont_r10_sup_amplicon_v5")
+    v6_raw = json.loads((BUILTIN_DIR / "ont_r10_sup_amplicon_v6.json").read_text())
+    v6_mols = MoleculeModel.from_dict(v6_raw["molecules"])
+    assert v6_mols.stutter == v5.molecules.stutter
+    assert v6_mols.unit_stutter_pmf == v5.molecules.unit_stutter_pmf
+    assert v6_mols.pcr_stutter_mode == "cycle_branching"
+
+    revio_raw = json.loads((BUILTIN_DIR / "hifi_revio_amplicon_v2.json").read_text())
+    revio_mols = MoleculeModel.from_dict(revio_raw["molecules"])
+    assert revio_mols.stutter is not None
+    for strand in "+-":
+        c7_pmf = dict(revio_mols.stutter.resolve("C", 7, strand) or ())
+        c7_del = sum(p for d, p in c7_pmf.items() if d < 0)
+        assert c7_del < 0.005
+
+    duplex_raw = json.loads((BUILTIN_DIR / "ont_r10_duplex_amplicon_v1.json").read_text())
+    duplex_mols = MoleculeModel.from_dict(duplex_raw["molecules"])
+    assert duplex_mols.stutter is not None
+    c7_dels = [
+        sum(p for d, p in dict(duplex_mols.stutter.resolve("C", 7, st) or ()).items() if d < 0)
+        for st in "+-"
+    ]
+    assert sum(c7_dels) / 2 == pytest.approx(0.015, abs=0.003)
+
+    unit = "GCCCACGGTGTCACCTCGGCCCCGGACACCAGGCCGGCCCCGGGCTCCACCGCCCCCCCA"
+    amp = "TTTTT" + (unit * 30) + "GGGGG"
+    bounds = list(range(5, 5 + 30 * 60 + 1, 60))
+    flank = [SourceInterval(1, 0, "ACGT" * 500)]
+    for mol_model in (v6_mols, revio_mols, duplex_mols):
+        mols = build_amplicon_molecules(
+            [amp],
+            [200],
+            mol_model,
+            random.Random(31),
+            offtarget_sources=flank,
+            unit_bounds=[bounds],
+        )
+        assert sum(m.kind != "offtarget" for m in mols) == 200
+        assert any(m.detail.startswith("unit_stutter:") for m in mols)

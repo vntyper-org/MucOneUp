@@ -36,6 +36,7 @@ from .pipeline_utils import (
     intermediate_work_dir,
     resolve_pipeline_outputs,
 )
+from .read_profiles import active_read_profile
 from .wrappers.ccs_wrapper import run_ccs_consensus
 from .wrappers.minimap2_wrapper import align_reads_with_minimap2
 from .wrappers.pbsim3_wrapper import run_pbsim3_template_simulation
@@ -127,16 +128,28 @@ def simulate_amplicon_reads_pipeline(
     samtools_cmd = tools.get("samtools", "samtools")
     minimap2_cmd = tools.get("minimap2", "minimap2")
 
-    # PacBio params
+    # PacBio params (pbsim3 model_type/model_file are unused when an empirical profile runs)
+    profile = active_read_profile(config)
+    is_empirical_profile = profile is not None and profile.errors is not None
     missing = [k for k in ("model_type", "model_file") if not pacbio_params.get(k)]
-    if missing:
+    if missing and not is_empirical_profile:
         raise ValueError(f"Missing required pacbio_params: {', '.join(missing)}")
-    model_type = pacbio_params["model_type"]
-    model_file = pacbio_params["model_file"]
+    model_type = pacbio_params.get("model_type") or "errhmm"
+    model_file = pacbio_params.get("model_file") or "reference/pbsim3/ERRHMM-SEQUEL.model"
+    if is_empirical_profile and not ccs_cmd:
+        ccs_cmd = "ccs"
     pass_num = pacbio_params.get("pass_num", 3)
     min_passes = pacbio_params.get("min_passes", 3)
     min_rq = pacbio_params.get("min_rq", 0.99)
-    threads = pacbio_params.get("threads") or 8
+    threads = int(
+        _pacbio_raw.get("workers")
+        or pacbio_params.get("threads")
+        or _rs_raw.get("workers")
+        or _rs_raw.get("threads")
+        or tools.get("workers")
+        or tools.get("threads")
+        or 8
+    )
     seed = pacbio_params.get("seed")
     accuracy_mean = pacbio_params.get("accuracy_mean", 0.85)
     # accuracy_sd is deliberately not forwarded: pacbio_params.accuracy_sd configures
