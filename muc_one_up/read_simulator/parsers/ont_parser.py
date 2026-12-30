@@ -7,6 +7,7 @@ import re
 
 from muc_one_up.exceptions import ReadSimulationError
 from muc_one_up.read_simulator.source_tracking import ReadOrigin
+from muc_one_up.read_simulator.utils.fastq_utils import iter_fastq
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +76,7 @@ def parse_nanosim_reads(
     """Parse NanoSim FASTQ read names to extract read origins.
 
     Args:
-        fastq_path: Path to NanoSim output FASTQ file.
+        fastq_path: Path to NanoSim output FASTQ file (plain or ``.gz``).
         haplotype_map: If provided, override haplotype for all reads
             (used in split-sim).
 
@@ -89,22 +90,12 @@ def parse_nanosim_reads(
     origins: list[ReadOrigin] = []
 
     try:
-        with open(fastq_path) as f:
-            while True:
-                header = f.readline().strip()
-                if not header:
-                    break
-                f.readline()  # sequence
-                f.readline()  # +
-                f.readline()  # quality
-
-                if not header.startswith("@"):
-                    continue
-
-                read_id = header.lstrip("@")
-                origin = _parse_single_read(read_id, haplotype_map)
-                if origin is not None:
-                    origins.append(origin)
+        for read_id, _seq, _qual in iter_fastq(fastq_path):
+            if not read_id:
+                continue
+            origin = _parse_single_read(read_id, haplotype_map)
+            if origin is not None:
+                origins.append(origin)
     except FileNotFoundError:
         logger.warning("NanoSim FASTQ not found: %s", fastq_path)
 

@@ -244,12 +244,16 @@ def generate_haplotype_stats(
         List[Dict[str, Any]]: A list of dictionaries, one per haplotype, containing
                               statistics.
     """
+    from .analysis.frameshift import analyze_exon2_frameshift
+
     hap_stats = []
     for idx, hr in enumerate(simulation_results):
         hr_lengths = getattr(hr, "_repeat_lengths", None)
-        vntr_region = extract_vntr_region(
+        vntr_start, vntr_end = get_haplotype_vntr_bounds(
             hr.sequence, config, chain=hr.chain, repeat_lengths=hr_lengths
         )
+        vntr_region = hr.sequence[vntr_start:vntr_end]
+        right_flank = hr.sequence[vntr_end:]
         hap_mut = (mutated_units or {}).get(idx + 1)
         if hap_mut is None and hr_lengths is not None:
             repeat_lengths = list(hr_lengths)
@@ -260,6 +264,13 @@ def generate_haplotype_stats(
                 hap_mutated_units=hap_mut,
                 vntr_length=len(vntr_region),
             )
+        fs_result = analyze_exon2_frameshift(
+            vntr_region,
+            right_flank,
+            repeat_chain=hr.chain,
+            repeat_lengths=repeat_lengths,
+            repeats_dict=config.get("repeats"),
+        )
         hap_stat = {
             "repeat_count": len(hr.chain),
             "vntr_length": len(vntr_region),
@@ -273,6 +284,7 @@ def generate_haplotype_stats(
             "repeat_type_counts": count_repeat_types(hr.chain),
             "mutant_repeat_count": sum(1 for ru in hr.chain if ru.mutated),
             "mutation_details": get_mutation_details(hr.chain),
+            "frameshift_analysis": fs_result.to_dict(),
             # Initialize SNP fields that will be populated later if SNPs were applied
             "snp_count": 0,
             "applied_snps": [],
@@ -413,17 +425,34 @@ def generate_simulation_statistics(
                 haplotype_stats[hap_idx]["snp_count"] = len(snps)
                 haplotype_stats[hap_idx]["applied_snps"] = serializable_snps
 
+    from .analysis.frameshift import Exon2FrameshiftResult, summarize_diploid_frameshift
+
+    fs_results = [
+        Exon2FrameshiftResult(**hs["frameshift_analysis"])
+        for hs in haplotype_stats
+        if "frameshift_analysis" in hs
+    ]
+    muc1_fs_summary = summarize_diploid_frameshift(fs_results)
+
     report = {
         "runtime_seconds": runtime,
         "reference_assembly": reference_assembly,
         "haplotype_statistics": haplotype_stats,
         "overall_statistics": overall_stats,
         "mutation_info": mutation_info if mutation_info is not None else {},
+        "muc1_fs_summary": muc1_fs_summary,
         "vntr_coverage": vntr_coverage if vntr_coverage is not None else {},
         "snp_info": snp_info_1indexed if applied_snp_info else {},
         "provenance": provenance_info if provenance_info is not None else {},
     }
     return report
+
+
+def read_statistics_report(input_path: str | Path) -> dict[str, Any]:
+    """Read a simulation statistics report JSON file."""
+    with Path(input_path).open(encoding="utf-8") as fh:
+        data: dict[str, Any] = json.load(fh)
+    return data
 
 
 def write_statistics_report(report: dict[str, Any], output_path: str) -> None:

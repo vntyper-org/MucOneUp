@@ -24,3 +24,17 @@ def test_find_orfs_default_start_is_atg_only():
     """Default starts match the CLI (ATG only); TTG/CTG must not open an ORF."""
     assert find_orfs_in_memory("TTGAAATAG", min_len=6) == []
     assert len(find_orfs_in_memory("ATGAAATAG", min_len=6)) == 1
+
+
+def test_find_orfs_strand_plus_and_minus_aliases():
+    """Documented strand='+'/'-' aliases map to orfipy's 'f'/'r' instead of returning []."""
+    fwd_orfs = find_orfs_in_memory("ATGAAATAG", min_len=6, strand="+")
+    assert len(fwd_orfs) == 1
+    assert fwd_orfs[0][2] == "+"
+    assert find_orfs_in_memory("ATGAAATAG", min_len=6, strand="-") == []
+
+    # Reverse complement of ATGAAATAG is CTATTTCAT
+    rev_orfs = find_orfs_in_memory("CTATTTCAT", min_len=6, strand="-")
+    assert len(rev_orfs) == 1
+    assert rev_orfs[0][2] == "-"
+    assert find_orfs_in_memory("CTATTTCAT", min_len=6, strand="+") == []

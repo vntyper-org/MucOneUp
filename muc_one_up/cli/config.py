@@ -305,6 +305,8 @@ def process_mutation_config(
     """
     dual_mutation_mode = False
     mutation_pair = None
+    sweep_spec = getattr(args, "sweep_mutation_positions", None)
+    has_sweep = isinstance(sweep_spec, str) and bool(sweep_spec)
 
     # Convert structure file mutation info to CLI-style mutation info if present
     if structure_mutation_info:
@@ -314,8 +316,10 @@ def process_mutation_config(
                 "Using mutation information from structure file: %s",
                 args.mutation_name,
             )
-        if not getattr(args, "mutation_targets", None) and (
-            args.mutation_name.split(",")[-1].strip() == structure_mutation_info["name"]
+        if (
+            not getattr(args, "mutation_targets", None)
+            and not has_sweep
+            and (args.mutation_name.split(",")[-1].strip() == structure_mutation_info["name"])
         ):
             target_tuples = structure_mutation_info["targets"]
             args.mutation_targets = [f"{hap_idx},{rep_idx}" for hap_idx, rep_idx in target_tuples]
@@ -327,10 +331,23 @@ def process_mutation_config(
     if args.mutation_targets and not args.mutation_name:
         raise ValidationError("--mutation-targets requires --mutation-name")
 
+    if has_sweep:
+        if not args.mutation_name:
+            raise ValidationError("--sweep-mutation-positions requires --mutation-name")
+        if args.mutation_targets:
+            raise ValidationError(
+                "--sweep-mutation-positions cannot be combined with --mutation-targets"
+            )
+
     # Process standard mutation args
     if args.mutation_name:
         if "," in args.mutation_name:
             mutation_pair = [s.strip() for s in args.mutation_name.split(",")]
+            if len(mutation_pair) != 2 or not mutation_pair[1]:
+                raise ValidationError(
+                    "In dual simulation mode, --mutation-name must contain exactly two "
+                    f"mutations ('normal,<mutation>'), got '{args.mutation_name}'"
+                )
             if mutation_pair[0].lower() != "normal":
                 raise ValidationError(
                     "In dual simulation mode, the first mutation-name must be 'normal' "

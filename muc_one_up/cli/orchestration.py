@@ -33,6 +33,7 @@ def run_single_simulation_iteration(
     structure_mutation_info,
     rng=None,
     config_fingerprint=None,
+    precomputed_results=None,
 ):
     """Run complete simulation iteration with all processing steps.
 
@@ -53,6 +54,8 @@ def run_single_simulation_iteration(
         structure_mutation_info: Mutation metadata from structure file comments
         rng: Optional random number generator instance
         config_fingerprint: Precomputed config fingerprint for provenance
+        precomputed_results: Optional pre-generated haplotype results (used by
+            ``--sweep-mutation-positions`` to hold the VNTR template constant)
 
     Returns:
         None (all outputs written to files)
@@ -78,9 +81,12 @@ def run_single_simulation_iteration(
     if rng is None and getattr(args, "seed", None) is not None:
         rng = random.Random(args.seed)
 
-    # Generate haplotypes
-    results = generate_haplotypes(args, config, fixed_conf, predefined_chains, rng=rng)
-    logging.info("Haplotype simulation completed successfully for iteration %d.", sim_index)
+    # Generate haplotypes (or reuse precomputed template for matched position sweeps)
+    if precomputed_results is not None:
+        results = precomputed_results
+    else:
+        results = generate_haplotypes(args, config, fixed_conf, predefined_chains, rng=rng)
+        logging.info("Haplotype simulation completed successfully for iteration %d.", sim_index)
 
     normal_results = (
         list(results)

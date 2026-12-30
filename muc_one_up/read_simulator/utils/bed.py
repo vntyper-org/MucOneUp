@@ -8,13 +8,13 @@ VNTR efficiency modeling and other genomic analyses.
 import logging
 from pathlib import Path
 
-from ...exceptions import ExternalToolError
-from .common_utils import run_command
+from ...exceptions import ExternalToolError, MucOneUpError
+from .common_utils import build_tool_command, run_command
 
 logger = logging.getLogger(__name__)
 
 
-class BedError(Exception):
+class BedError(MucOneUpError):
     """Exception raised for BED file operation failures."""
 
     pass
@@ -157,7 +157,12 @@ def create_flanking_beds(
         raise BedError(f"Failed to create combined flanking BED: {e}") from e
 
 
-def create_non_vntr_bed_from_capture(output_path: Path, capture_bed: Path, vntr_bed: Path) -> Path:
+def create_non_vntr_bed_from_capture(
+    output_path: Path,
+    capture_bed: Path,
+    vntr_bed: Path,
+    bedtools_cmd: str = "bedtools",
+) -> Path:
     """
     Create non-VNTR BED by subtracting VNTR from capture targets.
 
@@ -167,6 +172,7 @@ def create_non_vntr_bed_from_capture(output_path: Path, capture_bed: Path, vntr_
         output_path: Path to output non-VNTR BED
         capture_bed: Capture targets BED file
         vntr_bed: VNTR region BED file
+        bedtools_cmd: bedtools command or conda/mamba wrapper string
 
     Returns:
         Path to non-VNTR BED file
@@ -180,7 +186,9 @@ def create_non_vntr_bed_from_capture(output_path: Path, capture_bed: Path, vntr_
 
     try:
         run_command(
-            ["bedtools", "subtract", "-a", str(capture_bed), "-b", str(vntr_bed)],
+            build_tool_command(
+                bedtools_cmd, "subtract", "-a", str(capture_bed), "-b", str(vntr_bed)
+            ),
             stdout_path=Path(output_path),
         )
 

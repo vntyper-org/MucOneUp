@@ -108,15 +108,22 @@ def _resolve_alignment_reference(config: dict[str, Any], simulator: str) -> str 
     """Resolve the alignment reference once for all pipelines (None when not aligning)."""
     from muc_one_up.exceptions import ConfigurationError
     from muc_one_up.read_simulator.assembly_context import AssemblyContext
+    from muc_one_up.read_simulator.constants import (
+        MINIMAP2_PRESET_ONT,
+        MINIMAP2_PRESET_PACBIO_HIFI,
+    )
     from muc_one_up.read_simulator.pipeline_utils import resolve_human_reference
 
     rs = config.get("read_simulation", {})
     if rs.get("skip_alignment"):
         return None
     aligner = "bwa" if simulator == "illumina" else "minimap2"
+    preset = (
+        MINIMAP2_PRESET_PACBIO_HIFI if simulator in ("pacbio", "amplicon") else MINIMAP2_PRESET_ONT
+    )
     ctx = AssemblyContext.from_configs(config, rs)
     try:
-        return resolve_human_reference(config, ctx, aligner)
+        return resolve_human_reference(config, ctx, aligner, preset=preset)
     except ConfigurationError as exc:
         # An explicitly configured but missing reference is always fatal (#176)
         if simulator == "illumina" or ctx.human_reference or rs.get("human_reference"):

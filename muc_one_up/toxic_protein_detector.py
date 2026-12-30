@@ -61,6 +61,26 @@ import json
 from Bio import SeqIO
 
 
+def _scan_motif_windows(
+    region: str, consensus: str, identity_threshold: float
+) -> tuple[int, float, int | None]:
+    """Scan ``region`` with a motif-length window; return ``(count, avg_identity, first_idx)``."""
+    motif_len = len(consensus)
+    first_match_idx: int | None = None
+    repeat_count = 0
+    identity_sum = 0.0
+    for i in range(len(region) - motif_len + 1):
+        candidate = region[i : i + motif_len]
+        identity = sum(1 for a, b in zip(candidate, consensus, strict=True) if a == b) / motif_len
+        if identity >= identity_threshold:
+            if first_match_idx is None:
+                first_match_idx = i
+            repeat_count += 1
+            identity_sum += identity
+    avg_identity = identity_sum / repeat_count if repeat_count > 0 else 0.0
+    return repeat_count, avg_identity, first_match_idx
+
+
 def sliding_window_repeat_analysis(
     region: str, consensus: str, identity_threshold: float = 0.8
 ) -> tuple[int, float]:
@@ -83,17 +103,7 @@ def sliding_window_repeat_analysis(
             - The number of detected repeat matches.
             - The average identity of all detected repeats.
     """
-    motif_len = len(consensus)
-    detected_repeats = []
-    for i in range(len(region) - motif_len + 1):
-        candidate = region[i : i + motif_len]
-        identity = sum(1 for a, b in zip(candidate, consensus, strict=True) if a == b) / motif_len
-        if identity >= identity_threshold:
-            detected_repeats.append((i, candidate, identity))
-    repeat_count = len(detected_repeats)
-    avg_identity = (
-        sum(rep[2] for rep in detected_repeats) / repeat_count if repeat_count > 0 else 0.0
-    )
+    repeat_count, avg_identity, _ = _scan_motif_windows(region, consensus, identity_threshold)
     return repeat_count, avg_identity
 
 
@@ -214,7 +224,8 @@ def detect_toxic_protein_in_sequence(
         key_residues = ["R", "C", "H"]
 
     # Extract the variable region by removing constant flanks if provided.
-    variable_region = protein_seq.rstrip("*_")
+    clean_protein = protein_seq.rstrip("*_")
+    variable_region = clean_protein
     if isinstance(left_const, str):
         if left_const and variable_region.startswith(left_const):
             variable_region = variable_region[len(left_const) :]
@@ -234,12 +245,22 @@ def detect_toxic_protein_in_sequence(
                 break
 
     # --- Step 2: Repeat Analysis ---
-    # Slide a window over the variable region and compute the identity with the consensus motif.
-    repeat_count, avg_identity = sliding_window_repeat_analysis(
+    repeat_count, avg_identity, first_match_idx = _scan_motif_windows(
         variable_region, consensus, identity_threshold
     )
+
+    # Canonical MUC1-fs exon-2 C-terminal neopeptide (right[2:92] before TGA PTC).
+    # Late-VNTR +1 frameshifts (e.g. dupC@55 on a 60-repeat allele) have fewer than
+    # expected_repeat_count downstream repeats yet still terminate with the exact
+    # canonical MUC1-fs tail.
+    has_canonical_muc1fs_tail = consensus == "RCHLGPGHQAGPGLHR" and clean_protein.endswith(
+        "FYSGAQRHLCQGYHNPSQQEHSILNSQPPL"
+    )
+
     # Scale the average identity by the minimum of detected repeats and expected repeat count.
     repeat_score = avg_identity * min(repeat_count, expected_repeat_count) / expected_repeat_count
+    if has_canonical_muc1fs_tail and repeat_count > 0:
+        repeat_score = max(repeat_score, avg_identity)
 
     # --- Step 3: Composition Analysis ---
     # Define the reference repeat motif sequence if not provided (expected toxic reference, not wild-type).
@@ -248,14 +269,23 @@ def detect_toxic_protein_in_sequence(
         if wildtype_variable_region is not None
         else consensus * max(1, int(expected_repeat_count))
     )
-    # Compute the composition similarity between the variable region and the toxic reference sequence.
-    comp_sim = composition_similarity(variable_region, ref_seq, key_residues)
+    # Score composition on the post-frameshift slice when toxic repeats are present so
+    # long upstream WT repeat prefixes do not dilute late-VNTR frameshifts.
+    comp_region = (
+        variable_region[first_match_idx:]
+        if first_match_idx is not None and repeat_count > 0
+        else variable_region
+    )
+    comp_sim = composition_similarity(comp_region, ref_seq, key_residues)
 
     # --- Step 4: Combine Metrics ---
     overall_score = w_repeat * repeat_score + w_composition * comp_sim
 
-    # Flag the protein as toxic if the overall score exceeds the toxic_detection_cutoff.
-    toxic_flag = 1.0 if overall_score > toxic_detection_cutoff else 0.0
+    # Flag the protein as toxic if the overall score exceeds the cutoff, or if the
+    # exact canonical MUC1-fs exon-2 C-terminal neopeptide is present.
+    toxic_flag = (
+        1.0 if (overall_score > toxic_detection_cutoff or has_canonical_muc1fs_tail) else 0.0
+    )
 
     return {
         "repeat_count": repeat_count,

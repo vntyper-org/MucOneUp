@@ -206,3 +206,36 @@ def test_empirical_channel_uses_a_stream_independent_of_the_molecule_rng(tmp_pat
     assert seen[0] == random.Random(stage_seed(5, "errors")).random()
     assert stage_seed(None, "errors") is None
     assert stage_seed(5, "errors") == stage_seed(5, "errors") != stage_seed(6, "errors")
+
+
+def test_empirical_single_pass_streaming_matches_two_pass_and_skips_temp_fastq(
+    tmp_path: Path,
+) -> None:
+    """Single-pass empirical write skips work_dir/empirical.fastq and stays byte-identical."""
+    from muc_one_up.read_simulator.empirical_errors import EmpiricalErrorModel
+    from muc_one_up.read_simulator.molecule_pipeline import EmpiricalSequencer
+    from muc_one_up.read_simulator.molecules import HpEdit
+    from muc_one_up.read_simulator.read_truth import relabel_reads
+
+    mols = [
+        Molecule(1, 1, "full", "+", "ACGTTGCA" * 40, 0, 320, (HpEdit(5, "C", 7, 6),)),
+        Molecule(2, 2, "smear", "-", "TTGGCCAA" * 35, 0, 280, (), "deletion:10-20"),
+    ]
+    seq = EmpiricalSequencer(EmpiricalErrorModel.from_dict(ERRORS))
+    # Two-pass reference
+    ref_work = tmp_path / "ref_work"
+    ref_work.mkdir()
+    fastqs, mapping = seq.sequence(mols, ref_work, 17)
+    ref_fq, ref_truth = tmp_path / "ref.fq", tmp_path / "ref.tsv.gz"
+    relabel_reads(fastqs, mapping, {m.id: m for m in mols}, "smp", ref_fq, ref_truth)
+    # Single-pass streaming from a generator
+    stream_work = tmp_path / "stream_work"
+    stream_fq, stream_truth = tmp_path / "stream.fq", tmp_path / "stream.tsv.gz"
+    n = simulate_molecule_reads(
+        (m for m in mols), seq, stream_work, stream_fq, stream_truth, "smp", 17
+    )
+    assert n == 2
+    assert not (stream_work / "empirical.fastq").exists()
+    assert stream_fq.read_bytes() == ref_fq.read_bytes()
+    with gzip.open(stream_truth, "rt") as a, gzip.open(ref_truth, "rt") as b:
+        assert a.read() == b.read()

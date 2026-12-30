@@ -152,6 +152,7 @@ class TestAlignAndRefine:
             capture_bed=None,
             flanking_size=10000,
             samtools_cmd="samtools",
+            bedtools_cmd="bedtools",
         )
 
     def test_vntr_seed_defaults_when_config_seed_is_none(

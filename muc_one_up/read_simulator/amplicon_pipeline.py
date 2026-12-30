@@ -29,7 +29,7 @@ from .amplicon_common import (
     truth_tracked_model,
 )
 from .constants import MINIMAP2_PRESET_PACBIO_HIFI
-from .molecule_pipeline import PbsimRun, sequencer_for
+from .molecule_pipeline import EmpiricalSequencer, PbsimRun, sequencer_for
 from .pipeline_utils import (
     cleanup_unless_kept,
     create_pipeline_metadata,
@@ -157,12 +157,17 @@ def simulate_amplicon_reads_pipeline(
 
     # PCR bias config
     pcr_bias_config = amplicon_params.get("pcr_bias", {})
+    allele_weights = amplicon_params.get("allele_weights")
+    if allele_weights is None:
+        allele_weights = _rs_raw.get("allele_weights")
 
     # Output paths
     output_dir, output_base = resolve_pipeline_outputs(input_fa, _rs_raw, output_config)
 
     start_time = datetime.now()
     intermediate_files: list[str] = []
+    model = truth_tracked_model(config, source_tracker is not None)
+    is_empirical = False
 
     try:
         with intermediate_work_dir(config, output_dir, "amplicon_sim_") as temp_path:
@@ -180,11 +185,12 @@ def simulate_amplicon_reads_pipeline(
                 expected_product_range=expected_range_tuple,
                 pcr_bias_config=pcr_bias_config,
                 seed=seed,
+                generate_templates=model is None,
+                allele_weights=allele_weights,
             )
 
             intermediate_files.extend(prep.intermediate_files)
             hifi_fastq = str(output_dir / f"{output_base}_amplicon_hifi.fastq")
-            model = truth_tracked_model(config, source_tracker is not None)
             truth_name = f"{output_base}_read_truth.tsv.gz"
             if model is not None:
                 logging.info("STAGES 5-7: Truth-tracked molecule simulation (PacBio HiFi)")
@@ -201,10 +207,12 @@ def simulate_amplicon_reads_pipeline(
                     min_rq=min_rq,
                     threads=threads,
                 )
+                sequencer = sequencer_for(config, run)
+                is_empirical = isinstance(sequencer, EmpiricalSequencer)
                 simulate_truth_tracked_amplicons(
                     prep,
                     model,
-                    sequencer_for(config, run),
+                    sequencer,
                     temp_path / "molecules",
                     Path(hifi_fastq),
                     output_dir / truth_name,
@@ -265,6 +273,14 @@ def simulate_amplicon_reads_pipeline(
             logging.info("Final output: %s", final_output)
             logging.info("=" * 80)
 
+            tools_used = (
+                (["minimap2", "samtools"] if human_reference is not None else [])
+                if is_empirical
+                else (
+                    ["pbsim3", "ccs", "samtools"]
+                    + (["minimap2"] if human_reference is not None else [])
+                )
+            )
             create_pipeline_metadata(
                 output_dir=output_dir,
                 output_base=output_base,
@@ -272,8 +288,7 @@ def simulate_amplicon_reads_pipeline(
                 start_time=start_time,
                 end_time=end_time,
                 platform="PacBio",
-                tools_used=["pbsim3", "ccs", "samtools"]
-                + (["minimap2"] if human_reference is not None else []),
+                tools_used=tools_used,
                 extra_rows=[("Read_truth", truth_name)] if model is not None else None,
                 seed=seed,
             )

@@ -479,9 +479,10 @@ def check_external_tools(
     # Skip detailed validation if using conda (it will be checked when used)
     # Basic validation for specific tools
     try:
-        # Only check samtools as it's usually the most reliable
-        logging.info("Checking samtools availability...")
-        run_command(build_tool_command(tools["samtools"], "--version"), timeout=10)
+        if "samtools" in required_tools:
+            # Only check samtools as it's usually the most reliable
+            logging.info("Checking samtools availability...")
+            run_command(build_tool_command(tools["samtools"], "--version"), timeout=10)
 
         # Don't check BWA directly as it gives an error code when run without arguments
         # which is actually expected behavior

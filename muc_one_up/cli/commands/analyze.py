@@ -121,6 +121,7 @@ def orfs(ctx, input_fastas, out_dir, out_base, orf_min_aa, orf_aa_prefix):
             left_const=left_const,
             right_const=right_const,
             toxic_config=config.get("toxic_protein_detection"),
+            repeats_dict=config.get("repeats"),
         )
 
     logging.info("ORF prediction completed for all %d file(s).", total_files)
@@ -350,10 +351,9 @@ def snapshot_validate(ctx, input_fasta, mutation, output):
     # Validate config is provided
     require_config(ctx)
 
-    from Bio import SeqIO
-
     from ...analysis.snapshot_validator import SnapshotValidator
     from ...config import load_config
+    from ..analysis import read_fasta_records
 
     # Load config
     config_path = Path(ctx.obj["config_path"])
@@ -377,8 +377,8 @@ def snapshot_validate(ctx, input_fasta, mutation, output):
     validator = SnapshotValidator(config, mutation)
     logging.info("SNaPshot validator initialized for mutation: %s", mutation)
 
-    # Load input FASTA
-    records = list(SeqIO.parse(input_fasta, "fasta"))
+    # Load input FASTA (supports both plain and .gz via read_fasta_records)
+    records = read_fasta_records(Path(input_fasta))
     if not records:
         logging.error("No sequences found in %s", input_fasta)
         ctx.exit(1)

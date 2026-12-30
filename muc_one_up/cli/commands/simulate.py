@@ -85,6 +85,17 @@ from ..orchestration import run_single_simulation_iteration
     multiple=True,
     help="Mutation targets as 'hap_idx,rep_idx' pairs (1-based).",
 )
+@click.option(
+    "--sweep-mutation-positions",
+    default=None,
+    type=str,
+    help=(
+        "Sweep mutation across repeat positions on a constant VNTR template: "
+        "'auto' (spans MUC1-fs tertiles and exploratory 780 aa boundary), "
+        "'auto:N' (N positions), or comma-separated 1-based repeat indices "
+        "(optional '<hap>:' prefix, e.g. '2:10,20,30'). Requires --mutation-name."
+    ),
+)
 # SNP Options
 @click.option(
     "--snp-input-file",
@@ -162,6 +173,108 @@ def simulate(ctx, **kwargs):
     )
     dual_mutation_mode, mutation_pair, _ = process_mutation_config(args, structure_mutation_info)
     config_fingerprint = compute_config_fingerprint(config)  # config is fixed across iterations
+
+    if args.sweep_mutation_positions:
+        import json
+
+        from ...analysis.frameshift import EXPLORATORY_PROGNOSIS_NOTE
+        from ...simulation_statistics import read_statistics_report
+        from ...type_defs import HaplotypeResult, RepeatUnit
+        from ..config import numbered_filename
+        from ..haplotypes import generate_haplotypes
+        from ..mutations import resolve_sweep_mutation_positions
+
+        mut_name = (
+            mutation_pair[1] if (dual_mutation_mode and mutation_pair) else args.mutation_name
+        )
+        assert mut_name is not None
+        sweep_entries: list[dict] = []
+        sim_index = 0
+        for fixed_conf in simulation_configs:
+            base_results = generate_haplotypes(args, config, fixed_conf, predefined_chains, rng=rng)
+            targets = resolve_sweep_mutation_positions(
+                args.sweep_mutation_positions, base_results, config, mut_name
+            )
+            for target in targets:
+                sim_index += 1
+                iteration_args = copy.copy(args)
+                iteration_args.mutation_targets = [
+                    f"{target.haplotype_index},{target.repeat_index}"
+                ]
+                snp_out_file = getattr(args, "random_snp_output_file", None)
+                if snp_out_file:
+                    p = Path(snp_out_file)
+                    iteration_args.random_snp_output_file = str(
+                        p.parent / f"{p.stem}.{sim_index:03d}{p.suffix}"
+                    )
+                cloned_results = [
+                    HaplotypeResult(
+                        hr.sequence,
+                        [RepeatUnit(ru.symbol) for ru in hr.chain],
+                        list(hr._repeat_lengths) if hr._repeat_lengths is not None else None,
+                    )
+                    for hr in base_results
+                ]
+                run_single_simulation_iteration(
+                    iteration_args,
+                    config,
+                    out_dir,
+                    out_base,
+                    sim_index,
+                    fixed_conf,
+                    predefined_chains,
+                    dual_mutation_mode,
+                    mutation_pair,
+                    structure_mutation_info,
+                    rng=rng,
+                    config_fingerprint=config_fingerprint,
+                    precomputed_results=cloned_results,
+                )
+                stats_path = Path(
+                    numbered_filename(
+                        out_dir,
+                        out_base,
+                        sim_index,
+                        "simulation_stats.json",
+                        variant="mut" if dual_mutation_mode else "",
+                    )
+                )
+                stats_data = read_statistics_report(stats_path)
+                fs_summary = stats_data.get("muc1_fs_summary", {})
+                sweep_entries.append(
+                    {
+                        "sim_index": sim_index,
+                        "target": f"{target.haplotype_index},{target.repeat_index}",
+                        "mutation_name": mut_name,
+                        "stats_file": stats_path.name,
+                        "frameshift_repeat_index": fs_summary.get("frameshift_repeat_index"),
+                        "downstream_frameshifted_repeats": fs_summary.get(
+                            "downstream_frameshifted_repeats"
+                        ),
+                        "muc1_fs_vntr_aa": fs_summary.get("muc1_fs_vntr_aa"),
+                        "muc1_fs_translated_aa": fs_summary.get("muc1_fs_translated_aa"),
+                        "produces_muc1_fs": fs_summary.get("produces_muc1_fs"),
+                        "reading_frame_shift": fs_summary.get("reading_frame_shift"),
+                        "wt_allele_repeats": fs_summary.get("wt_allele_repeats"),
+                        "mut_allele_repeats": fs_summary.get("mut_allele_repeats"),
+                    }
+                )
+
+        summary_path = Path(out_dir) / f"{out_base}.sweep_summary.json"
+        summary_payload = {
+            "mutation_name": mut_name,
+            "sweep_spec": args.sweep_mutation_positions,
+            "exploratory_research_use_only": True,
+            "exploratory_note": EXPLORATORY_PROGNOSIS_NOTE,
+            "positions": sweep_entries,
+        }
+        summary_path.write_text(json.dumps(summary_payload, indent=4), encoding="utf-8")
+        logging.info(
+            "Mutation position sweep completed (%d positions): %s",
+            len(sweep_entries),
+            summary_path,
+        )
+        return
 
     # Run haplotype generation ONLY
     total_iterations = len(simulation_configs)

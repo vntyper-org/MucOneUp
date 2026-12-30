@@ -689,11 +689,13 @@ def test_shipped_benign_mutations_keep_frame():
     ("name", "unit", "expected"),
     [
         # Vrbacká et al. 2025 (bioRxiv 10.1101/2025.09.06.673538), Table 1, HGVS-style unit:position
+        ("dupC", "5", lambda s: s[:59] + "C" + s[59:]),  # 5:59dupC
+        ("dupC", "B", lambda s: s[:59] + "C" + s[59:]),  # B:59dupC
+        ("dupC", "D", lambda s: s[:59] + "C" + s[59:]),  # D:59dupC
         ("dupC", "X", lambda s: s[:59] + "C" + s[59:]),  # X:59dupC
         ("insCCCC", "X", lambda s: s[:59] + "CCCC" + s[59:]),  # X:56_59dupCCCC
         ("insG", "X", lambda s: s[:58] + "G" + s[58:]),  # X:58_59insG
-        ("insG_pos58", "X", lambda s: s[:58] + "G" + s[58:]),  # B:/X:58_59insG
-        ("insG_pos58", "B", lambda s: s[:58] + "G" + s[58:]),
+        ("insG", "B", lambda s: s[:58] + "G" + s[58:]),  # B:58_59insG
         ("insG_pos54", "bJ", lambda s: s[:54] + "G" + s[54:]),  # bJ:54_55insG
         ("insA_pos54", "aH", lambda s: s[:54] + "A" + s[54:]),  # aH:54_55insA
         ("insC_pos23", "A", lambda s: s[:23] + "C" + s[23:]),  # A:/E:23dupC

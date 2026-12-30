@@ -41,7 +41,11 @@ logger = logging.getLogger(__name__)
 PATH_KEYS = frozenset(
     [
         "human_reference",  # read_simulation
+        "human_reference_hg19",  # read_simulation
+        "human_reference_hg38",  # read_simulation
+        "output_dir",  # read_simulation
         "reseq_model",  # read_simulation
+        "sample_bam",  # read_simulation
         "sample_bam_hg19",  # read_simulation
         "sample_bam_hg38",  # read_simulation
         "sample_target_bed",  # read_simulation
@@ -59,6 +63,7 @@ PATH_KEYS = frozenset(
         "minimap2",  # tools
         "pbsim3",  # tools
         "ccs",  # tools
+        "bedtools",  # tools
     ]
 )
 
@@ -83,9 +88,10 @@ def _filter_paths_recursive(value: Any, depth: int = 0) -> Any:
 
     if isinstance(value, dict):
         filtered_dict = {}
+        has_profile_sha = "sha256" in value
         for key, val in value.items():
-            # Skip path keys
-            if key in PATH_KEYS:
+            # Skip path keys (and local read_model.profile path once resolved to sha256)
+            if key in PATH_KEYS or (key == "profile" and has_profile_sha):
                 logger.debug(f"Excluding path key '{key}' from fingerprint")
                 continue
             # Recursively filter nested structures

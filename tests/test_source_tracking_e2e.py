@@ -16,8 +16,8 @@ from pathlib import Path
 import pytest
 
 from muc_one_up.read_simulator.parsers.illumina_parser import (
+    FRAGMENT_ORIGIN_FIELDS,
     parse_illumina_reads,
-    write_fragment_origins,
 )
 from muc_one_up.read_simulator.parsers.ont_parser import parse_nanosim_reads
 from muc_one_up.read_simulator.parsers.pacbio_parser import (
@@ -31,6 +31,14 @@ from muc_one_up.read_simulator.source_tracking import (
 from muc_one_up.type_defs import RepeatUnit
 
 RU = RepeatUnit.from_str
+
+
+def _write_sidecar(fragments: list[dict], output_path: str) -> None:
+    with open(output_path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=FRAGMENT_ORIGIN_FIELDS, delimiter="\t")
+        writer.writeheader()
+        writer.writerows(fragments)
+
 
 REPEATS_DICT = {
     "1": "AACCCTCCC",  # 9 bp
@@ -438,7 +446,7 @@ class TestIlluminaEndToEnd:
             },
         ]
         sidecar_path = str(tmp_path / "fragment_origins.tsv")
-        write_fragment_origins(fragments, sidecar_path)
+        _write_sidecar(fragments, sidecar_path)
 
         # Verify sidecar was written correctly
         with open(sidecar_path) as f:
@@ -520,7 +528,7 @@ class TestIlluminaEndToEnd:
             },
         ]
         sidecar_path = str(tmp_path / "fragment_origins.tsv")
-        write_fragment_origins(fragments, sidecar_path)
+        _write_sidecar(fragments, sidecar_path)
 
         origins = list(
             parse_illumina_reads(
@@ -716,7 +724,7 @@ class TestCrossPlatformConsistency:
 
         # Create Illumina fragment at same position
         sidecar = tmp_path / "frags.tsv"
-        write_fragment_origins(
+        _write_sidecar(
             [
                 {
                     "fragment_index": 0,

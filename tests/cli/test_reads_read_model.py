@@ -211,3 +211,42 @@ def test_ont_fragments_rejects_amplicon_profile(tmp_path):
         tmp_path, ["ont", "--simulator", "pbsim3-fragments", "--read-profile", profile]
     )
     assert result.exit_code != 0 and "smear_rate" in result.output
+
+
+def test_amplicon_allele_weights_cli_option(tmp_path):
+    result, config = _invoke(
+        tmp_path,
+        ["amplicon", "--platform", "ont", "--allele-weights", "0.5,0.35,0.15"],
+    )
+    assert result.exit_code == 0, result.output
+    assert config["amplicon_params"]["allele_weights"] == [0.5, 0.35, 0.15]
+
+
+def test_ont_fragments_allele_weights_cli_option(tmp_path):
+    result, config = _invoke(
+        tmp_path,
+        [
+            "ont",
+            "--simulator",
+            "pbsim3-fragments",
+            "--allele-weights",
+            "0.5,0.35,0.15",
+            "--n-reads",
+            "100",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert config["ont_fragment_params"]["allele_weights"] == [0.5, 0.35, 0.15]
+
+
+def test_ont_nanosim_rejects_allele_weights_and_bad_values(tmp_path):
+    res_nanosim, _ = _invoke(
+        tmp_path, ["ont", "--simulator", "nanosim", "--allele-weights", "0.5,0.5"]
+    )
+    assert res_nanosim.exit_code != 0 and "pbsim3-fragments" in res_nanosim.output
+
+    for bad_weights in ("-0.1,1.1", "nan,1.0", "inf,0.5", "0.5,,0.5", ",0.5"):
+        res_bad, _ = _invoke(
+            tmp_path, ["amplicon", "--platform", "ont", "--allele-weights", bad_weights]
+        )
+        assert res_bad.exit_code != 0, f"expected failure for --allele-weights {bad_weights!r}"

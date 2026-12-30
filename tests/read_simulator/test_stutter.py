@@ -240,3 +240,21 @@ class TestScaleErrorOdds:
     def test_malformed_generic_block_rejected(self) -> None:
         with pytest.raises(ValueError, match="generic"):
             StutterFallback.from_dict({**FALLBACK, "generic": {"pmf": {"0": 1.0}}})
+
+    def test_cumulative_cache_matches_direct_pmf_order(self) -> None:
+        """Tuple-keyed cumulative cache preserves exact draw sequence for every key kind."""
+        table = _table()
+        for base, length, strand in [("C", 7, "+"), ("C", 5, "+"), ("C", 9, "-"), ("A", 4, "+")]:
+            pmf = table.resolve(base, length, strand)
+            assert pmf is not None
+            rng_cached, rng_ref = random.Random(99), random.Random(99)
+            for _ in range(200):
+                got = table.sample(base, length, strand, rng_cached)
+                draw, acc = rng_ref.random(), 0.0
+                expected = pmf[-1][0]
+                for delta, prob in pmf:
+                    acc += prob
+                    if draw < acc:
+                        expected = delta
+                        break
+                assert got == expected

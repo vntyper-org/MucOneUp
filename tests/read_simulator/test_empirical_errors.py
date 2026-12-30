@@ -163,3 +163,100 @@ def test_strand_rates_override_per_strand_and_validate() -> None:
     for bad in ({"x": {}}, {"+": {"q_scale": 0.5}}, {"+": {"mismatch_rate": 0.5}}):
         with pytest.raises(ValueError):
             EmpiricalErrorModel(0.01, 0.01, 0.01, {1: 1.0}, {1: 1.0}, strand_rates=bad)
+
+
+def test_apply_errors_matches_naive_reference_on_edge_cases() -> None:
+    """Gap/bitmask fast path must match the naive per-base guard algorithm bit-for-bit."""
+    from collections import Counter
+
+    from muc_one_up.read_simulator.molecules import homopolymer_runs
+
+    def naive_apply(
+        seq: str, model: EmpiricalErrorModel, rng: random.Random, events: Counter[str]
+    ) -> tuple[str, str]:
+        from muc_one_up.read_simulator.empirical_errors import (
+            _BASES,
+            _MAX_RATE,
+            _quality,
+            _read_multiplier,
+        )
+
+        protected = bytearray(len(seq))
+        guard = [""] * len(seq)
+        for start, end, base in homopolymer_runs(seq, model.hp_min_len):
+            protected[start:end] = b"\x01" * (end - start)
+            for j in (start - 1, end):
+                if 0 <= j < len(seq):
+                    guard[j] += base
+        scale = _read_multiplier(model, rng)
+        p_del = min(_MAX_RATE, model.deletion_rate * scale)
+        p_ins = p_del + min(_MAX_RATE, model.insertion_rate * scale)
+        p_mm = p_ins + min(_MAX_RATE, model.mismatch_rate * scale)
+        ins_pmf = tuple(model.insertion_len_pmf.items())
+        del_pmf = tuple(model.deletion_len_pmf.items())
+
+        def draw_pmf(pmf: tuple[tuple[int, float], ...]) -> int:
+            d, c = rng.random(), 0.0
+            for v, p in pmf:
+                c += p
+                if d < c:
+                    return v
+            return pmf[-1][0]
+
+        out: list[str] = []
+        i = 0
+        while i < len(seq):
+            base = seq[i]
+            if protected[i]:
+                out.append(base)
+                i += 1
+                continue
+            events["exposed"] += 1
+            draw = rng.random()
+            allowed = _BASES.translate({ord(b): None for b in guard[i]}) if guard[i] else _BASES
+            if draw < p_del and not guard[i]:
+                events["deletion"] += 1
+                stop = min(len(seq), i + draw_pmf(del_pmf))
+                i += 1
+                while i < stop and not protected[i] and not guard[i]:
+                    i += 1
+                continue
+            if p_del <= draw < p_ins:
+                events["insertion"] += 1
+                out.append(base)
+                out.extend(rng.choice(allowed) for _ in range(draw_pmf(ins_pmf)))
+            elif p_ins <= draw < p_mm:
+                events["mismatch"] += 1
+                out.append(rng.choice(allowed.replace(base.upper(), "") or allowed))
+            else:
+                out.append(base)
+            i += 1
+        read = "".join(out)
+        return read, _quality(model.total_rate * scale, len(read), model, rng)
+
+    noisy = EmpiricalErrorModel(
+        mismatch_rate=0.18,
+        insertion_rate=0.15,
+        deletion_rate=0.2,
+        insertion_len_pmf={1: 0.6, 2: 0.3, 3: 0.1},
+        deletion_len_pmf={1: 0.5, 2: 0.3, 4: 0.2},
+        read_error_sigma=0.3,
+    )
+    cases = [
+        "",
+        "AG",  # can be completely deleted
+        "AAACCCGGGTTT",  # adjacent runs, zero exposed bases
+        "AAATCCC",  # 1-base gap guarded on both sides
+        "A" + "CCC" + "t" + "GGG" + "N" * 4 + "acgt" + "TTT",
+        RNG_SEQ[:600],
+    ]
+    for seed, seq in enumerate(cases):
+        for s in range(5):
+            e_opt: Counter[str] = Counter()
+            e_ref: Counter[str] = Counter()
+            rng_opt, rng_ref = random.Random(seed * 100 + s), random.Random(seed * 100 + s)
+            assert apply_errors(seq, noisy, rng_opt, e_opt) == naive_apply(
+                seq, noisy, rng_ref, e_ref
+            )
+            assert e_opt == e_ref
+            assert rng_opt.random() == rng_ref.random()  # exact RNG state preserved

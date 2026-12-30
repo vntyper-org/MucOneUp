@@ -16,6 +16,7 @@ References:
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,6 +49,32 @@ _PRESETS: dict[str, dict[str, Any]] = {
         "stochastic": False,
     },
 }
+
+
+def validate_allele_weights(allele_weights: Sequence[float], expected_len: int) -> list[float]:
+    """Validate non-negative finite allele weights matching ``expected_len`` with positive sum."""
+    if len(allele_weights) != expected_len:
+        raise ValueError(
+            f"allele_weights length ({len(allele_weights)}) must match number of haplotypes ({expected_len})"
+        )
+    weights = [float(w) for w in allele_weights]
+    if any(not math.isfinite(w) or w < 0.0 for w in weights):
+        raise ValueError(f"allele_weights must be finite and >= 0, got {list(allele_weights)}")
+    if sum(weights) <= 0.0:
+        raise ValueError("allele_weights must sum to a positive value")
+    return weights
+
+
+def _allocate_counts(total: int, raw_weights: Sequence[float]) -> list[int]:
+    """Largest-remainder integer allocation summing exactly to ``total``."""
+    weight_sum = sum(raw_weights)
+    exact = [total * w / weight_sum for w in raw_weights]
+    floors = [math.floor(x) for x in exact]
+    remainder = total - sum(floors)
+    order = sorted(range(len(exact)), key=lambda i: (-(exact[i] - floors[i]), i))
+    for idx in order[:remainder]:
+        floors[idx] += 1
+    return floors
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +165,43 @@ class PCRBiasModel:
         if self.stochastic:
             return self._stochastic_split(total_coverage, e1, e2, seed)
         return self._deterministic_split(total_coverage, e1, e2)
+
+    def compute_multi_allele_split(
+        self,
+        total_coverage: int,
+        allele_lengths: Sequence[int],
+        allele_weights: Sequence[float] | None = None,
+        seed: int | None = None,
+    ) -> list[int]:
+        """Compute per-allele read counts for N >= 1 haplotypes with optional VAF weights."""
+        if not allele_lengths:
+            raise ValueError("allele_lengths must be non-empty")
+        if total_coverage < 1:
+            raise ValueError(f"total_coverage must be >= 1, got {total_coverage}")
+        weights = (
+            [1.0] * len(allele_lengths)
+            if allele_weights is None
+            else validate_allele_weights(allele_weights, len(allele_lengths))
+        )
+        efficiencies = [self._efficiency(length) for length in allele_lengths]
+        if self.stochastic:
+            import numpy as np
+
+            rng = np.random.default_rng(seed)
+            max_w = max(weights)
+            counts = [max(1, round(1000 * w / max_w)) if w > 0 else 0 for w in weights]
+            for idx, eff in enumerate(efficiencies):
+                if counts[idx] == 0:
+                    continue
+                n_mol = counts[idx]
+                for _ in range(self.cycles):
+                    n_mol += int(rng.binomial(n_mol, eff))
+                counts[idx] = n_mol
+            return _allocate_counts(total_coverage, [float(c) for c in counts])
+        yields = [
+            w * ((1.0 + eff) ** self.cycles) for w, eff in zip(weights, efficiencies, strict=True)
+        ]
+        return _allocate_counts(total_coverage, yields)
 
     def _deterministic_split(self, total: int, e1: float, e2: float) -> tuple[int, int]:
         """Deterministic coverage split based on yield ratio."""

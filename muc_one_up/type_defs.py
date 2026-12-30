@@ -147,6 +147,7 @@ class ReadSimulationConfig(TypedDict, total=False):
     aligner: str
     keep_intermediate_files: bool
     skip_alignment: bool
+    allele_weights: list[float] | None
 
 
 class NanosimConfig(TypedDict, total=False):
@@ -171,6 +172,7 @@ class AmpliconConfig(TypedDict, total=False):
     reverse_primer: str
     expected_product_range: list[int] | None
     pcr_bias: dict[str, Any]
+    allele_weights: list[float] | None
 
 
 class PacbioConfig(TypedDict, total=False):

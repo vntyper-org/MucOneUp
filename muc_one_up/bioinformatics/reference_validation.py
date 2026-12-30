@@ -178,6 +178,7 @@ def validate_reference_for_assembly(
     config: ConfigDict,
     assembly: str | None = None,
     aligner: str = "bwa",
+    preset: str = MINIMAP2_PRESET_ONT,
 ) -> list[str]:
     """Validate reference genome and indices for specified assembly.
 
@@ -188,6 +189,7 @@ def validate_reference_for_assembly(
         config: Configuration dictionary
         assembly: Assembly name (e.g., "hg38", "hg19")
         aligner: Aligner to check indices for ("bwa" or "minimap2")
+        preset: minimap2 preset in use (only for aligner="minimap2")
 
     Returns:
         List of warning messages (empty if all checks pass)
@@ -206,7 +208,7 @@ def validate_reference_for_assembly(
     ref_path = get_reference_path_for_assembly(config, assembly)
 
     # Use EXISTING validation function (DRY principle)
-    warnings = validate_reference_genome(ref_path, aligner=aligner)
+    warnings = validate_reference_genome(ref_path, aligner=aligner, preset=preset)
 
     # Log warnings with assembly context
     if assembly is None:
